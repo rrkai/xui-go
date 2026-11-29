@@ -57,8 +57,7 @@ func (s *RateLimitService) Reconcile() error {
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256([]byte(panelUUID))
-	tableName := "xui_rl_" + hex.EncodeToString(sum[:4])
+	tableName := rateLimitTableName(panelUUID)
 
 	rateLimitState.mu.Lock()
 	defer rateLimitState.mu.Unlock()
@@ -70,6 +69,27 @@ func (s *RateLimitService) Reconcile() error {
 	}
 	rateLimitState.spec = string(payload)
 	return nil
+}
+
+func rateLimitTableName(panelUUID string) string {
+	sum := sha256.Sum256([]byte(panelUUID))
+	return "xui_rl_" + hex.EncodeToString(sum[:4])
+}
+
+// dropRateLimitTable removes the rules that belonged to a retired panel
+// identity. Without this the old table would keep limiting ports after the
+// identity was rotated.
+func dropRateLimitTable(panelUUID string) {
+	if panelUUID == "" || !ratelimit.Available() {
+		return
+	}
+	if err := ratelimit.Apply(rateLimitTableName(panelUUID), nil); err != nil {
+		logger.Warning("drop stale rate limit table failed:", err)
+		return
+	}
+	rateLimitState.mu.Lock()
+	rateLimitState.spec = ""
+	rateLimitState.mu.Unlock()
 }
 
 func reconcileRateLimit() {

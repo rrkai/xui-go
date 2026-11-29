@@ -62,6 +62,7 @@ type SyncPanelInfo struct {
 	App        string `json:"app"`
 	Version    string `json:"version"`
 	PanelId    string `json:"panelId"`
+	HostId     string `json:"hostId,omitempty"`
 	Title      string `json:"title"`
 	Timezone   string `json:"timezone"`
 	ZoneName   string `json:"zoneName"`
@@ -339,6 +340,7 @@ func (s *NodeSyncService) PanelInfo() (*SyncPanelInfo, error) {
 		App:        SyncAppID,
 		Version:    config.GetVersion(),
 		PanelId:    panelId,
+		HostId:     panelDeviceID(),
 		Title:      title,
 		Timezone:   meta.Setting,
 		ZoneName:   meta.Zone,
@@ -610,7 +612,18 @@ func (s *NodeSyncService) AddNode(remark, address, username, password string) (*
 		return nil, err
 	}
 	if info.PanelId == localPanelId {
-		return nil, common.NewError("不能添加本面板")
+		// A database restored from another server keeps the old panelUUID.
+		// The peer exposes its host fingerprint, so a mismatch proves this is
+		// a copied identity rather than a real attempt to add ourselves.
+		localHostId := panelDeviceID()
+		if !panelIdentityConflictIsClone(localHostId, info.HostId) {
+			return nil, common.NewError("不能添加本面板")
+		}
+		if _, err := s.settingService.RotatePanelUUID(); err != nil {
+			return nil, err
+		}
+		reconcileRateLimit()
+		logger.Warningf("对端 %s 与本地面板标识重复但主机不同，已自动生成本面板的新标识", address)
 	}
 	var count int64
 	if err := database.GetDB().Model(&model.SyncNode{}).Where("peer_id = ?", info.PanelId).Count(&count).Error; err != nil {
@@ -1738,6 +1751,13 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 				needRestart = true
 			}
 		}
+		// The running default route is the outbound that was first at startup.
+		// If that handler was removed or replaced, only a restart makes the
+		// merged order effective.
+		if outboundDefaultChanged(firstOutbound(oldOutbounds), firstOutbound(newOutbounds)) {
+			logger.Info("node sync: default outbound changed, restarting xray")
+			needRestart = true
+		}
 
 		for tag, old := range oldInboundByTag {
 			current, ok := newInboundByTag[tag]
@@ -1820,6 +1840,25 @@ func outboundSyncSignature(outbound *model.Outbound) string {
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s", outbound.Tag,
 		outbound.SendThrough, outbound.Protocol, outbound.Settings,
 		outbound.StreamSettings, outbound.ProxySettings, outbound.Mux, outbound.TargetStrategy)
+}
+
+func firstOutbound(items []*model.Outbound) *model.Outbound {
+	for _, item := range items {
+		if item != nil {
+			return item
+		}
+	}
+	return nil
+}
+
+func outboundDefaultChanged(oldFirst, newFirst *model.Outbound) bool {
+	if oldFirst == nil || newFirst == nil {
+		return oldFirst != newFirst
+	}
+	if oldFirst.Tag != newFirst.Tag {
+		return true
+	}
+	return outboundSyncSignature(oldFirst) != outboundSyncSignature(newFirst)
 }
 
 func (s *NodeSyncService) syncIpLimitStoreForApply(oldInbounds, newInbounds []*model.Inbound) {

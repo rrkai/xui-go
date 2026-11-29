@@ -685,6 +685,12 @@ func (s *ServerService) ImportDB(file multipart.File) error {
 		}
 		return common.NewErrorf("Error migrating db: %v", err)
 	}
+	// The imported database may have been copied from another server, in
+	// which case its panel identity must not stay active on this host.
+	if err := (&SettingService{}).EnsurePanelIdentity(); err != nil {
+		logger.Warning("check panel identity after import failed:", err)
+	}
+	reconcileRateLimit()
 	// Start Xray
 	err = s.RestartXrayService()
 	if err != nil {

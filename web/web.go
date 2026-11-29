@@ -314,6 +314,12 @@ func (s *Server) Start() (err error) {
 
 	service.MigrateLegacyXuiGoDir()
 
+	// A database restored from another panel carries that panel's identity.
+	// Compare the recorded host fingerprint before any peer can use it.
+	if err := (&service.SettingService{}).EnsurePanelIdentity(); err != nil {
+		logger.Warning("check panel identity failed:", err)
+	}
+
 	// If the panel crashed while port 80 was temporarily freed for a
 	// certificate request, bring the stopped service back up.
 	go service.RecoverPort80Release()

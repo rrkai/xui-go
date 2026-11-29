@@ -1,11 +1,18 @@
 package service
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +41,7 @@ var defaultValueMap = map[string]string{
 	"syncMasterName":     "",
 	"syncAutoInterval":   "0",
 	"panelUUID":          "",
+	"panelHostMark":      "",
 	"panelTitle":         "",
 	"sessionMaxAge":      "180",
 	"pageSize":           "50",
@@ -354,6 +362,14 @@ func (s *SettingService) GetOutboundTestUrl() (string, error) {
 
 var panelUUIDMu sync.Mutex
 
+// panelHostMark records the machine identity that a panelUUID was issued on.
+// A database copied to another server carries both values along, so comparing
+// them against the current host exposes the duplicate identity.
+type panelHostMark struct {
+	Device string `json:"device,omitempty"`
+	IP     string `json:"ip,omitempty"`
+}
+
 // GetPanelUUID returns the stable identity of this panel, generating it on
 // first use. Node sync peers exchange it to detect reinstalled or unrelated
 // panels and to break timestamp ties deterministically.
@@ -371,7 +387,216 @@ func (s *SettingService) GetPanelUUID() (string, error) {
 	if err := s.setString("panelUUID", value); err != nil {
 		return "", err
 	}
+	s.savePanelHostMark(panelHostMark{Device: panelDeviceID(), IP: panelHostIP()})
 	return value, nil
+}
+
+// EnsurePanelIdentity verifies that the stored panelUUID belongs to this
+// server. It runs at startup and after importing a database, which is the
+// usual way a panel identity gets cloned. Only when both the machine id and
+// the host IP changed is the identity treated as foreign and rotated; a
+// single changed component (for example a new IP on the same machine, or a
+// reinstalled system on the same IP) keeps the existing identity.
+func (s *SettingService) EnsurePanelIdentity() error {
+	panelUUIDMu.Lock()
+	defer panelUUIDMu.Unlock()
+	uuid, err := s.getString("panelUUID")
+	if err != nil {
+		return err
+	}
+	stored := s.readPanelHostMark()
+	if uuid == "" {
+		uuid = random.Seq(32)
+		if err := s.setString("panelUUID", uuid); err != nil {
+			return err
+		}
+		s.savePanelHostMark(panelHostMark{Device: panelDeviceID(), IP: panelHostIP()})
+		return nil
+	}
+	if stored.Device == "" {
+		// Databases written by older versions have no marker; start tracking
+		// this host without touching the existing identity.
+		s.savePanelHostMark(panelHostMark{Device: panelDeviceID(), IP: panelHostIP()})
+		return nil
+	}
+	current := panelHostMark{Device: panelDeviceID()}
+	if current.Device == "" {
+		return nil
+	}
+	if current.Device == stored.Device {
+		if stored.IP == "" {
+			current.IP = panelHostIP()
+			s.savePanelHostMark(current)
+		}
+		return nil
+	}
+	current.IP = panelHostIP()
+	if panelIdentityShouldRotate(stored, current) {
+		newUUID := random.Seq(32)
+		if err := s.setString("panelUUID", newUUID); err != nil {
+			return err
+		}
+		s.savePanelHostMark(current)
+		dropRateLimitTable(uuid)
+		logger.Warningf("面板标识与当前服务器不匹配（原主机 %s，当前主机 %s），已自动生成新的面板标识", panelHostMarkText(stored), panelHostMarkText(current))
+		return nil
+	}
+	s.savePanelHostMark(current)
+	logger.Infof("面板主机信息已更新（%s -> %s），保留原面板标识", panelHostMarkText(stored), panelHostMarkText(current))
+	return nil
+}
+
+// RotatePanelUUID replaces the panel identity after detecting that it was
+// copied from another machine. Callers should drop the old rate-limit table
+// along with the old identity.
+func (s *SettingService) RotatePanelUUID() (string, error) {
+	panelUUIDMu.Lock()
+	defer panelUUIDMu.Unlock()
+	old, err := s.getString("panelUUID")
+	if err != nil {
+		return "", err
+	}
+	value := random.Seq(32)
+	if err := s.setString("panelUUID", value); err != nil {
+		return "", err
+	}
+	s.savePanelHostMark(panelHostMark{Device: panelDeviceID(), IP: panelHostIP()})
+	dropRateLimitTable(old)
+	return value, nil
+}
+
+func panelIdentityShouldRotate(stored, current panelHostMark) bool {
+	if stored.Device == "" || current.Device == "" {
+		return false
+	}
+	if stored.Device == current.Device {
+		return false
+	}
+	if stored.IP == "" || current.IP == "" {
+		return false
+	}
+	return stored.IP != current.IP
+}
+
+// panelIdentityConflictIsClone reports whether a panel that presented our own
+// panelUUID is running on a different machine. Missing fingerprints are
+// treated as "cannot tell" so a panel is never re-identified on a guess.
+func panelIdentityConflictIsClone(localHostId, remoteHostId string) bool {
+	return localHostId != "" && remoteHostId != "" && localHostId != remoteHostId
+}
+
+func panelHostMarkText(mark panelHostMark) string {
+	if mark.Device == "" && mark.IP == "" {
+		return "unknown"
+	}
+	return strings.TrimPrefix(mark.Device+"/"+mark.IP, "/")
+}
+
+func (s *SettingService) readPanelHostMark() panelHostMark {
+	raw, err := s.getString("panelHostMark")
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return panelHostMark{}
+	}
+	var mark panelHostMark
+	if json.Unmarshal([]byte(raw), &mark) != nil {
+		return panelHostMark{}
+	}
+	return mark
+}
+
+func (s *SettingService) savePanelHostMark(mark panelHostMark) {
+	raw, err := json.Marshal(mark)
+	if err != nil {
+		return
+	}
+	if err := s.setString("panelHostMark", string(raw)); err != nil {
+		logger.Warning("save panel host mark failed:", err)
+	}
+}
+
+func panelDeviceID() string {
+	for _, path := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		id := strings.TrimSpace(string(data))
+		if id == "" {
+			continue
+		}
+		sum := sha256.Sum256([]byte("machine:" + id))
+		return "m:" + hex.EncodeToString(sum[:16])
+	}
+	if host, err := os.Hostname(); err == nil {
+		host = strings.TrimSpace(host)
+		if host != "" {
+			sum := sha256.Sum256([]byte("host:" + host))
+			return "h:" + hex.EncodeToString(sum[:16])
+		}
+	}
+	if addrs := panelLocalIPv4s(); addrs != "" {
+		sum := sha256.Sum256([]byte("ip:" + addrs))
+		return "i:" + hex.EncodeToString(sum[:16])
+	}
+	return ""
+}
+
+// panelHostIP prefers the public IPv4 address because that is what an
+// operator recognizes, and falls back to the local addresses when the lookup
+// is unavailable. This only runs when an identity is first recorded or when
+// the recorded host no longer matches, never on a normal startup.
+func panelHostIP() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	for _, endpoint := range []string{"https://ip.3322.net", "https://api.ipify.org"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		client := &http.Client{Timeout: 2500 * time.Millisecond}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 64))
+		resp.Body.Close()
+		if readErr != nil || resp.StatusCode != http.StatusOK {
+			continue
+		}
+		ip := net.ParseIP(strings.TrimSpace(string(body)))
+		if ip == nil || ip.To4() == nil || !isPublicIPv4(ip) {
+			continue
+		}
+		return ip.To4().String()
+	}
+	return panelLocalIPv4s()
+}
+
+func panelLocalIPv4s() string {
+	ifaceAddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	ips := make([]string, 0, 4)
+	for _, addr := range ifaceAddrs {
+		var ip net.IP
+		switch v := addr.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		v4 := ip.To4()
+		if v4 == nil {
+			continue
+		}
+		ips = append(ips, v4.String())
+	}
+	sort.Strings(ips)
+	return strings.Join(ips, ",")
 }
 
 func (s *SettingService) GetTimeLocationSetting() (string, error) {

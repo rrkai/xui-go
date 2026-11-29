@@ -60,6 +60,10 @@ func (s *OutboundService) AddOutbound(outbound *model.Outbound) (*model.Outbound
 	}
 
 	db := database.GetDB()
+	var count int64
+	if err := db.Model(model.Outbound{}).Count(&count).Error; err != nil {
+		return outbound, false, err
+	}
 	var maxSort int
 	db.Model(model.Outbound{}).Select("COALESCE(MAX(sort), -1)").Scan(&maxSort)
 	outbound.Sort = maxSort + 1
@@ -76,10 +80,17 @@ func (s *OutboundService) AddOutbound(outbound *model.Outbound) (*model.Outbound
 		outboundJson, err1 := json.MarshalIndent(outbound.GenXrayOutboundConfig(), "", "  ")
 		if err1 != nil {
 			logger.Debug("Unable to marshal outbound config:", err1)
+			needRestart = true
 		} else {
 			err1 = s.xrayApi.AddOutbound(outboundJson)
 			if err1 == nil {
 				logger.Debug("New outbound added by api:", outbound.Tag)
+				// Xray takes its default route from the first outbound loaded
+				// at startup; an API-added outbound never becomes the default.
+				if count == 0 {
+					logger.Info("first outbound added while xray is running, restarting xray to activate the default route")
+					needRestart = true
+				}
 			} else {
 				logger.Debug("Unable to add outbound by api:", err1)
 				needRestart = true
@@ -97,6 +108,7 @@ func (s *OutboundService) DelOutbound(id int) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	wasFirst := s.isFirstOutbound(outbound)
 
 	needRestart := false
 	if p != nil && p.IsRunning() {
@@ -104,6 +116,12 @@ func (s *OutboundService) DelOutbound(id int) (bool, error) {
 		err1 := s.xrayApi.DelOutbound(outbound.Tag)
 		if err1 == nil {
 			logger.Debug("Outbound deleted by api:", outbound.Tag)
+			if wasFirst {
+				// The removed handler was Xray's default outbound. Restart so
+				// the next configured outbound becomes the default.
+				logger.Info("default outbound deleted while xray is running, restarting xray")
+				needRestart = true
+			}
 		} else {
 			logger.Debug("Unable to delete outbound by api:", err1)
 			needRestart = true
@@ -131,6 +149,8 @@ func (s *OutboundService) UpdateOutbound(outbound *model.Outbound) (*model.Outbo
 	if err != nil {
 		return outbound, false, err
 	}
+	wasFirst := s.isFirstOutbound(oldOutbound)
+	previousJson, _ := json.MarshalIndent(oldOutbound.GenXrayOutboundConfig(), "", "  ")
 
 	oldTag := oldOutbound.Tag
 	oldOutbound.SendThrough = outbound.SendThrough
@@ -145,21 +165,38 @@ func (s *OutboundService) UpdateOutbound(outbound *model.Outbound) (*model.Outbo
 	needRestart := false
 	if p != nil && p.IsRunning() {
 		s.xrayApi.Init(p.GetAPIAddr())
-		if s.xrayApi.DelOutbound(oldTag) == nil {
-			logger.Debug("Old outbound deleted by api:", oldTag)
-		}
 		outboundJson, err2 := json.MarshalIndent(oldOutbound.GenXrayOutboundConfig(), "", "  ")
 		if err2 != nil {
 			logger.Debug("Unable to marshal updated outbound config:", err2)
 			needRestart = true
-		} else {
-			err2 = s.xrayApi.AddOutbound(outboundJson)
-			if err2 == nil {
-				logger.Debug("Updated outbound added by api:", oldOutbound.Tag)
-			} else {
+		} else if oldTag != oldOutbound.Tag {
+			// Add the replacement before removing the old handler so the
+			// outbound keeps working if the new configuration is rejected.
+			if err2 = s.xrayApi.AddOutbound(outboundJson); err2 != nil {
 				logger.Debug("Unable to update outbound by api:", err2)
 				needRestart = true
+			} else if err2 = s.xrayApi.DelOutbound(oldTag); err2 != nil {
+				logger.Debug("Unable to delete replaced outbound by api:", err2)
+				needRestart = true
 			}
+		} else {
+			if err2 = s.xrayApi.DelOutbound(oldTag); err2 != nil {
+				logger.Debug("Unable to delete old outbound by api:", err2)
+				needRestart = true
+			} else if err2 = s.xrayApi.AddOutbound(outboundJson); err2 != nil {
+				logger.Debug("Unable to update outbound by api:", err2)
+				if len(previousJson) > 0 {
+					_ = s.xrayApi.AddOutbound(previousJson)
+				}
+				needRestart = true
+			}
+		}
+		if wasFirst {
+			// Even when the new config was accepted, the removed handler was
+			// Xray's default route. A restart makes the first outbound in the
+			// database the default again.
+			logger.Info("default outbound updated while xray is running, restarting xray")
+			needRestart = true
 		}
 		s.xrayApi.Close()
 	}
@@ -174,6 +211,19 @@ func (s *OutboundService) UpdateOutbound(outbound *model.Outbound) (*model.Outbo
 		}
 	}
 	return outbound, needRestart, err
+}
+
+func (s *OutboundService) isFirstOutbound(outbound *model.Outbound) bool {
+	if outbound == nil {
+		return false
+	}
+	var firstId int
+	err := database.GetDB().Model(model.Outbound{}).
+		Select("id").Order("sort asc, id asc").Limit(1).Scan(&firstId).Error
+	if err != nil {
+		return false
+	}
+	return firstId == outbound.Id
 }
 
 func (s *OutboundService) SetFirstOutbound(id int) error {
