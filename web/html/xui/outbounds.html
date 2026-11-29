@@ -235,7 +235,23 @@
                                 <a-tag color="blue">↑[[ sizeFormat(row.up) ]] / ↓[[ sizeFormat(row.down) ]]</a-tag>
                             </template>
                             <template slot="test" slot-scope="text, row">
-                                <span style="display: inline-flex; align-items: center; justify-content: center; gap: 6px;">
+                                <span style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap;">
+                                    <a-tooltip>
+                                        <template slot="title">{{ i18n "pages.outbounds.speedTestTooltip" }}</template>
+                                        <a-icon style="font-size: 22px; cursor: pointer;" class="normal-icon"
+                                            :type="(speedTestResults[row.id] && speedTestResults[row.id].testing) ? 'loading' : 'dashboard'"
+                                            @click="speedTestOutbound(row.id)"></a-icon>
+                                    </a-tooltip>
+                                    <template v-if="speedTestResults[row.id] && !speedTestResults[row.id].testing">
+                                        <a-tooltip v-if="speedTestResults[row.id].success">
+                                            <template slot="title">{{ i18n "pages.outbounds.speedTestResultTooltip" }}</template>
+                                            <a-tag color="blue" style="margin: 0;">↓[[ formatSpeed(speedTestResults[row.id].download) ]] ↑[[ formatSpeed(speedTestResults[row.id].upload) ]] Mbps</a-tag>
+                                        </a-tooltip>
+                                        <a-tooltip v-else>
+                                            <template slot="title">[[ speedTestResults[row.id].message || '{{ i18n "pages.outbounds.speedTestFailed" }}' ]]</template>
+                                            <a-tag color="red" style="margin: 0;">{{ i18n "pages.outbounds.speedTestFailed" }}</a-tag>
+                                        </a-tooltip>
+                                    </template>
                                     <a-tooltip>
                                         <template slot="title">{{ i18n "pages.outbounds.testTooltip" }}</template>
                                         <a-icon style="font-size: 22px; cursor: pointer;" class="normal-icon"
@@ -313,7 +329,7 @@
         { title: '{{ i18n "protocol"}}', align: 'center', width: 120, scopedSlots: { customRender: 'protocol' } },
         { title: '{{ i18n "address"}}', width: 150, align: 'center', scopedSlots: { customRender: 'address' } },
         { title: '{{ i18n "pages.inbounds.traffic" }}', align: 'center', width: 140, scopedSlots: { customRender: 'traffic' } },
-        { title: '{{ i18n "pages.outbounds.test" }}', align: 'center', width: 120, scopedSlots: { customRender: 'test' } },
+        { title: '{{ i18n "pages.outbounds.test" }}', align: 'center', width: 220, scopedSlots: { customRender: 'test' } },
     ];
     const mobileColumns = [
         { title: '', align: 'center', width: 10, scopedSlots: { customRender: 'actionMenu' } },
@@ -344,6 +360,8 @@
             pageSize: 0,
             testResults: {},
             testingAll: false,
+            speedTestResults: {},
+            speedTestBusy: false,
         },
         methods: {
             loading(spinning = true) { this.spinning = spinning; },
@@ -583,6 +601,39 @@
                 }
                 const r = msg.obj;
                 this.$set(this.testResults, r.id, { testing: false, success: r.success, delay: r.delay, message: r.message });
+            },
+            formatSpeed(value) {
+                const mbps = (Number(value) || 0) * 8 / 1000000;
+                if (mbps >= 100) return mbps.toFixed(0);
+                if (mbps >= 10) return mbps.toFixed(1);
+                return mbps.toFixed(2);
+            },
+            async speedTestOutbound(id) {
+                if (this.speedTestBusy) {
+                    this.$message.warning('{{ i18n "pages.outbounds.speedTestBusy" }}');
+                    return;
+                }
+                this.speedTestBusy = true;
+                this.$set(this.speedTestResults, id, { testing: true });
+                try {
+                    const msg = await HttpUtil.post('/xui/outbound/speedTest', { id });
+                    if (!msg.success || !msg.obj) {
+                        this.$set(this.speedTestResults, id, { testing: false, success: false, message: msg.msg });
+                        return;
+                    }
+                    const r = msg.obj;
+                    this.$set(this.speedTestResults, r.id, {
+                        testing: false,
+                        success: r.success,
+                        download: r.download,
+                        upload: r.upload,
+                        message: r.message,
+                    });
+                } catch (e) {
+                    this.$set(this.speedTestResults, id, { testing: false, success: false, message: e.toString() });
+                } finally {
+                    this.speedTestBusy = false;
+                }
             },
             async testAllOutbounds() {
                 if (this.testingAll) {

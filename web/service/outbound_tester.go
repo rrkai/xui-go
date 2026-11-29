@@ -48,18 +48,36 @@ func (s *OutboundService) testSingleOutbound(outbound *model.Outbound, testURL s
 		Tag: outbound.Tag,
 	}
 
-	port, err := getFreePort()
+	port, stop, err := startOutboundTestProxy(outbound)
 	if err != nil {
 		result.Message = err.Error()
 		return result
+	}
+	defer stop()
+
+	delay, err := measureDelay(port, testURL)
+	if err != nil {
+		result.Message = err.Error()
+		return result
+	}
+
+	result.Success = true
+	result.Delay = delay
+	logger.Debug("Outbound test succeeded:", outbound.Tag, delay, "ms")
+	return result
+}
+
+func startOutboundTestProxy(outbound *model.Outbound) (int, func(), error) {
+	port, err := getFreePort()
+	if err != nil {
+		return 0, nil, err
 	}
 
 	outboundConfig := outbound.GenXrayOutboundConfig()
 	outboundConfig.Tag = "proxy"
 	outboundJson, err := json.MarshalIndent(outboundConfig, "    ", "  ")
 	if err != nil {
-		result.Message = err.Error()
-		return result
+		return 0, nil, err
 	}
 
 	configContent := config.GetTestXrayTemplate()
@@ -69,10 +87,8 @@ func (s *OutboundService) testSingleOutbound(outbound *model.Outbound, testURL s
 	binFolder := config.GetBinFolderPath()
 	configPath := filepath.Join(binFolder, fmt.Sprintf("test_outbound_%d.json", port))
 	if err := os.WriteFile(configPath, []byte(configContent), 0o644); err != nil {
-		result.Message = err.Error()
-		return result
+		return 0, nil, err
 	}
-	defer os.Remove(configPath)
 
 	absConfigPath, err := filepath.Abs(configPath)
 	if err != nil {
@@ -91,31 +107,22 @@ func (s *OutboundService) testSingleOutbound(outbound *model.Outbound, testURL s
 	cmd.Dir = absBinFolder
 	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+absBinFolder)
 	if err := cmd.Start(); err != nil {
-		result.Message = err.Error()
-		return result
+		_ = os.Remove(configPath)
+		return 0, nil, err
 	}
-	defer func() {
+
+	stop := func() {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 			_, _ = cmd.Process.Wait()
 		}
-	}()
-
+		_ = os.Remove(configPath)
+	}
 	if err := waitForPort(port, 5*time.Second); err != nil {
-		result.Message = "xray failed to start: " + err.Error()
-		return result
+		stop()
+		return 0, nil, common.NewError("xray failed to start: " + err.Error())
 	}
-
-	delay, err := measureDelay(port, testURL)
-	if err != nil {
-		result.Message = err.Error()
-		return result
-	}
-
-	result.Success = true
-	result.Delay = delay
-	logger.Debug("Outbound test succeeded:", outbound.Tag, delay, "ms")
-	return result
+	return port, stop, nil
 }
 
 func getFreePort() (int, error) {

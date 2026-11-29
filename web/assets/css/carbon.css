@@ -265,9 +265,9 @@
 
 .hw-card {
     min-width: 0;
-    padding: 14px 16px;
+    padding: 12px 14px;
     border: 1px solid var(--cb-card-edge);
-    border-radius: 14px;
+    border-radius: 12px;
     background: var(--cb-fill);
 }
 
@@ -279,7 +279,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
     color: var(--cb-text);
     font-size: 13px;
     font-weight: 600;
@@ -292,7 +292,7 @@
 .hw-rows {
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 6px;
 }
 
 .hw-row {
@@ -362,7 +362,7 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-    padding: 8px 0;
+    padding: 6px 0;
     border-bottom: 1px dashed var(--cb-sep);
 }
 
@@ -387,46 +387,51 @@
 }
 
 .hw-partitions {
-    margin-top: 10px;
+    margin-top: 8px;
 }
 
 .hw-partition-title {
-    margin: 4px 0 6px;
+    margin: 2px 0 4px;
     color: var(--cb-text-2);
     font-size: 12px;
     font-weight: 600;
 }
 
-.hw-partition {
-    padding: 8px 0;
-    border-top: 1px dashed var(--cb-sep);
+.hw-partition-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 2px 18px;
 }
 
-.hw-partition:first-of-type {
-    border-top: 0;
+.hw-partition {
+    min-width: 0;
+    padding: 6px 0;
 }
 
 .hw-partition .ant-progress {
-    margin: 4px 0 0;
+    margin: 3px 0 0;
 }
 
-.hw-networks {
-    display: flex;
-    flex-direction: column;
+.hw-net-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 12px 18px;
 }
 
 .hw-net {
-    padding: 9px 0;
-    border-top: 1px dashed var(--cb-sep);
+    min-width: 0;
 }
 
-.hw-net:first-child {
-    padding-top: 0;
-    border-top: 0;
+.hw-net-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
 }
 
-.hw-net:last-child {
-    padding-bottom: 0;
+.hw-net-speed {
+    margin-left: auto;
+    color: var(--cb-text-2);
+    font-size: 12px;
 }
 
 .hw-net-name {
@@ -435,14 +440,25 @@
 }
 
 .hw-net-tag {
-    margin-left: 6px;
+    margin-left: 0;
     margin-right: 0;
+}
+
+.hw-net .hw-sub {
+    margin-top: 2px;
 }
 
 .hw-footer {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+}
+
+@media (max-width: 900px) {
+    .hw-partition-grid,
+    .hw-net-grid {
+        grid-template-columns: 1fr;
+    }
 }
 
 @media (max-width: 768px) {

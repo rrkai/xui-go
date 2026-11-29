@@ -1255,6 +1255,28 @@ func (s *AutoCertService) handleExpired(state AutoCertState) {
 }
 
 func (s *AutoCertService) attemptRenewal(state AutoCertState, expired bool) {
+	// With the sites component running, Caddy owns 80/443 and can renew the
+	// panel certificate without stopping any site. A temporary 204-only host
+	// block is removed again before returning. Without Caddy (or on failure)
+	// fall back to the original panel HTTP-01 flow below.
+	if autoCertRunning.CompareAndSwap(false, true) {
+		caddyErr := renewPanelCertViaCaddy(state.Target, state.Provider)
+		autoCertRunning.Store(false)
+		if caddyErr == nil {
+			state.LastIssueAt = time.Now()
+			state.LastError = ""
+			state.FailCount = 0
+			state.NextAttemptAt = time.Time{}
+			state.GivenUp = false
+			_ = saveState(state)
+			logger.Infof("Panel certificate renewed via Caddy for %s", state.Target)
+			return
+		}
+		if caddyErr != errPanelCertCaddyUnavailable {
+			logger.Warning("Caddy panel certificate renewal failed, falling back to HTTP-01: ", caddyErr)
+		}
+	}
+
 	portStatus := s.checkPort80(state.Target, false, false)
 	if portStatus.Blocked {
 		approvedUnit := state.ReleasePort80Unit

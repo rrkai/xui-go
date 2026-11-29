@@ -35,6 +35,7 @@ func (a *XUIController) initRouter(g *gin.RouterGroup) {
 	g.GET("/settings", a.settings)
 	g.GET("/xray", a.xraySettings)
 	g.GET("/user_cert", a.userCert)
+	g.GET("/sites", a.sites)
 
 	a.inboundController = NewInboundController(g)
 	a.outboundController = NewOutboundController(g)
@@ -74,4 +75,8 @@ func (a *XUIController) xraySettings(c *gin.Context) {
 
 func (a *XUIController) userCert(c *gin.Context) {
 	html(c, "user_cert.html", "pages.userCert.title", nil)
+}
+
+func (a *XUIController) sites(c *gin.Context) {
+	html(c, "sites.html", "pages.sites.title", nil)
 }

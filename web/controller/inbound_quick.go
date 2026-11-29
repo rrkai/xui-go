@@ -19,12 +19,13 @@ import (
 )
 
 const (
-	quickPortMin       = 10000
-	quickPortMax       = 20000
-	quickSniffing       = `{"enabled":false,"destOverride":["http","tls","quic","fakedns"]}`
+	quickPortMin         = 10000
+	quickPortMax         = 20000
+	quickSniffing        = `{"enabled":false,"destOverride":["http","tls","quic","fakedns"]}`
 	quickHttpTlsSniffing = `{"enabled":true,"destOverride":["http","tls"],"metadataOnly":false,"routeOnly":false}`
-	quickCredentialLen  = 8
-	quickSS2022Method   = "2022-blake3-aes-256-gcm"
+	quickPlainStream     = `{"network":"tcp","security":"none","externalProxy":[]}`
+	quickCredentialLen   = 8
+	quickSS2022Method    = "2022-blake3-aes-256-gcm"
 )
 
 var quickRealityPresets = []string{
@@ -274,11 +275,6 @@ func (a *InboundController) quickSS2022(c *gin.Context) {
 		jsonMsg(c, quickMsg, err)
 		return
 	}
-	streamSettings, err := quickTLSStream(quickRemarkIP(c))
-	if err != nil {
-		jsonMsg(c, quickMsg, err)
-		return
-	}
 	settings, err := json.Marshal(map[string]interface{}{
 		"method":   quickSS2022Method,
 		"password": serverPassword,
@@ -307,7 +303,7 @@ func (a *InboundController) quickSS2022(c *gin.Context) {
 		Port:           port,
 		Protocol:       "shadowsocks",
 		Settings:       string(settings),
-		StreamSettings: streamSettings,
+		StreamSettings: quickPlainStream,
 		Sniffing:       quickHttpTlsSniffing,
 	})
 }
@@ -424,11 +420,11 @@ func quickTLSStream(serverName string) (string, error) {
 			}},
 			"alpn": []string{"h3", "h2", "http/1.1"},
 			"settings": map[string]interface{}{
-				"allowInsecure":         true,
-				"fingerprint":           "chrome",
-				"echConfigList":         "",
-				"pinnedPeerCertSha256":  []string{},
-				"verifyPeerCertByName":  "",
+				"allowInsecure":        true,
+				"fingerprint":          "chrome",
+				"echConfigList":        "",
+				"pinnedPeerCertSha256": []string{},
+				"verifyPeerCertByName": "",
 			},
 		},
 	}

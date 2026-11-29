@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+{{template "head" .}}
+<style>
+    @media (min-width: 769px) {
+        .ant-layout-content { margin: 24px 16px; }
+    }
+    @media (max-width: 768px) {
+        .ant-card-body { padding: .75rem; }
+    }
+    .rp-title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+    .rp-sub {
+        display: block;
+        margin-top: 4px;
+        font-size: 12px;
+        opacity: .62;
+    }
+    .rp-url {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin: 4px 0;
+    }
+    .rp-url-text {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        word-break: break-all;
+    }
+    .rp-hint {
+        display: block;
+        margin-top: 4px;
+        font-size: 12px;
+        opacity: .62;
+        word-break: break-all;
+    }
+    .rp-job {
+        margin-top: 10px;
+    }
+    .rp-job-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 12px;
+        opacity: .72;
+        margin-top: 6px;
+    }
+    .rp-log {
+        margin: 0;
+        max-height: 62vh;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+        font-size: 12px;
+        line-height: 1.55;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .rp-empty {
+        padding: 28px 0;
+        text-align: center;
+        opacity: .72;
+    }
+    .rp-target {
+        max-width: 360px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        display: block;
+    }
+    .rp-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+    .rp-mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .rp-stats {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+    }
+    .rp-stat {
+        min-width: 0;
+        padding: 10px 12px;
+        border: 1px solid var(--cb-card-edge);
+        border-radius: 10px;
+        background: var(--cb-fill);
+    }
+    .rp-stat-label {
+        color: var(--cb-text-2);
+        font-size: 12px;
+        line-height: 1.4;
+    }
+    .rp-stat-value {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        margin-top: 5px;
+        color: var(--cb-text);
+        font-size: 13px;
+        line-height: 1.4;
+        word-break: break-all;
+    }
+    .rp-stat-value .ant-tag {
+        margin: 0;
+    }
+    .rp-stat-mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+    }
+    .rp-ok {
+        color: var(--cb-green);
+    }
+    .rp-bad {
+        color: var(--cb-red);
+    }
+    .rp-note {
+        display: flex;
+        gap: 8px;
+        margin-top: 10px;
+        color: var(--cb-text-2);
+        font-size: 12.5px;
+        line-height: 1.6;
+    }
+    .rp-note .anticon {
+        margin-top: 4px;
+        color: var(--cb-text-3);
+    }
+    .rp-job-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+    .rp-action-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-top: 14px;
+    }
+    @media (max-width: 1200px) {
+        .rp-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 576px) {
+        .rp-stats { grid-template-columns: 1fr; }
+    }
+</style>
+<body>
+<a-layout id="app" v-cloak :class="themeSwitcher.currentTheme">
+    {{ template "commonSider" . }}
+    <a-layout id="content-layout">
+        <a-layout-content>
+            <a-spin :spinning="spinning" :delay="500" tip='{{ i18n "loading"}}'>
+                <a-card hoverable style="margin-bottom: .75rem;">
+                    <div class="rp-title">
+                        <a-icon type="global" style="font-size: 20px;"></a-icon>
+                        <strong style="font-size: 16px;">{{ i18n "pages.sites.title" }}</strong>
+                        <a-tag v-if="status" :color="phaseColor">[[ phaseText ]]</a-tag>
+                        <a-tag v-if="jobRunning" color="blue">{{ i18n "pages.sites.jobRunning" }}</a-tag>
+                        <span style="flex: 1;"></span>
+                        <a-button size="small" icon="reload" @click="getStatus(false)">{{ i18n "pages.sites.refresh" }}</a-button>
+                        <a-button size="small" type="link" @click="tab='logs'; loadLogs()">{{ i18n "pages.sites.tabLogs" }}</a-button>
+                    </div>
+                    <span class="rp-sub">{{ i18n "pages.sites.subtitle" }}</span>
+                </a-card>
+
+                <a-alert v-if="job && job.error" type="error" show-icon style="margin-bottom: .75rem;"
+                    :message="i18n.jobFailed" :description="job.error"></a-alert>
+
+                <a-tabs :active-key="tab" style="margin-top: 0;" @change="onTabChange">
+                    <a-tab-pane key="sites" :tab="i18n.tabSites"></a-tab-pane>
+                    <a-tab-pane key="component" :tab="i18n.tabComponent"></a-tab-pane>
+                    <a-tab-pane key="logs" :tab="i18n.tabLogs"></a-tab-pane>
+                </a-tabs>
+
+                <div v-if="tab === 'sites'">
+                <a-card v-if="!enabled" hoverable style="margin-bottom: .75rem;">
+                    <a-row :gutter="16">
+                        <a-col :xs="24" :lg="16">
+                            <h3 style="margin-bottom: 8px;">{{ i18n "pages.sites.enableTitle" }}</h3>
+                            <p class="rp-hint" style="font-size: 13px; opacity: .8;">{{ i18n "pages.sites.enableDesc" }}</p>
+                            <ul style="margin: 12px 0 0 18px; padding: 0; font-size: 13px; line-height: 2;">
+                                <li>{{ i18n "pages.sites.enableCheck1" }}</li>
+                                <li>{{ i18n "pages.sites.enableCheck2" }}</li>
+                                <li>{{ i18n "pages.sites.enableCheck3" }}</li>
+                                <li>{{ i18n "pages.sites.enableCheck4" }}</li>
+                            </ul>
+                        </a-col>
+                        <a-col :xs="24" :lg="8" style="text-align: right;">
+                            <a-button type="primary" icon="thunderbolt" size="large" :loading="jobRunning" @click="enable">
+                                {{ i18n "pages.sites.enable" }}
+                            </a-button>
+                            <div class="rp-hint" style="margin-top: 10px;">
+                                Caddy: [[ caddy.installed ? (caddy.version || i18n.installed) : i18n.notInstalled ]] ·
+                                80: [[ caddy.port80Free ? i18n.free : i18n.occupied ]] ·
+                                443: [[ caddy.port443Free ? i18n.free : i18n.occupied ]]
+                            </div>
+                        </a-col>
+                    </a-row>
+                    <div v-if="jobRunning || (job && job.progress > 0 && job.progress < 100)" class="rp-job">
+                        <a-progress :percent="job.progress || 0" :status="job.error ? 'exception' : 'active'"></a-progress>
+                        <div class="rp-job-meta">
+                            <span>[[ job.step ]]</span>
+                            <span>[[ job.message ]]</span>
+                        </div>
+                    </div>
+                </a-card>
+
+                <template v-if="enabled">
+                    <a-card hoverable>
+                        <div slot="title">
+                            <a-icon type="global"></a-icon>
+                            {{ i18n "pages.sites.sites" }}
+                            <a-tag style="margin-left: 6px;">[[ sites.length ]]</a-tag>
+                        </div>
+                        <div slot="extra">
+                            <a-button type="primary" size="small" icon="plus" @click="openAdd">{{ i18n "pages.sites.addSite" }}</a-button>
+                        </div>
+                        <a-table v-if="sites.length" :columns="columns" :data-source="sites" :pagination="false"
+                            :row-key="record => record.id" size="small" :scroll="{ x: 900 }">
+                            <template slot="domain" slot-scope="text, record">
+                                <a :href="record.url" target="_blank" rel="noopener">[[ record.domain ]][[ record.path || '' ]]</a>
+                                <span class="rp-hint" v-if="record.lastError" style="color: var(--cb-red); opacity: 1;">[[ record.lastError ]]</span>
+                            </template>
+                            <template slot="kind" slot-scope="text, record">
+                                <a-tag :color="record.kind === 'static' ? 'purple' : 'blue'">
+                                    [[ record.kind === 'static' ? i18n.static : i18n.proxy ]]
+                                </a-tag>
+                            </template>
+                            <template slot="target" slot-scope="text, record">
+                                <span class="rp-target rp-mono" :title="siteTarget(record)">[[ siteTarget(record) ]]</span>
+                            </template>
+                            <template slot="cert" slot-scope="text, record">
+                                <a-tooltip :title="certTooltip(record.cert)">
+                                    <a-tag :color="certColor(record.cert)">[[ certText(record.cert) ]]</a-tag>
+                                </a-tooltip>
+                            </template>
+                            <template slot="enabled" slot-scope="text, record">
+                                <a-switch size="small" :checked="record.enabled" @change="checked => toggleSite(record, checked)"/>
+                            </template>
+                            <template slot="actions" slot-scope="text, record">
+                                <div class="rp-actions">
+                                    <a-button size="small" icon="edit" @click="openEdit(record)">[[ i18n.edit ]]</a-button>
+                                    <a-popconfirm :title="i18n.deleteConfirm" :ok-text="i18n.confirm" :cancel-text="i18n.cancelText"
+                                        @confirm="deleteSite(record)">
+                                        <a-button size="small" type="danger" icon="delete"></a-button>
+                                    </a-popconfirm>
+                                </div>
+                            </template>
+                        </a-table>
+                        <div v-if="!sites.length" class="rp-empty">
+                            <a-icon type="global" style="font-size: 30px; opacity: .35;"></a-icon>
+                            <div style="margin-top: 8px;">{{ i18n "pages.sites.noSites" }}</div>
+                        </div>
+                    </a-card>
+                </template>
+                </div>
+
+                <div v-if="tab === 'component'">
+                    <a-card hoverable>
+                        <div slot="title"><a-icon type="control"></a-icon> {{ i18n "pages.sites.component" }}</div>
+                        <div slot="extra">
+                            <a-button size="small" type="link" @click="tab='sites'">
+                                {{ i18n "pages.sites.sites" }} ([[ sites.length ]])
+                            </a-button>
+                        </div>
+                        <div class="rp-stats">
+                            <div class="rp-stat">
+                                <div class="rp-stat-label">{{ i18n "pages.sites.caddy" }}</div>
+                                <div class="rp-stat-value">
+                                    <span :class="caddy.active ? 'rp-ok' : 'rp-bad'">[[ caddy.active ? i18n.running : i18n.stopped ]]</span>
+                                    <a-tag :color="caddy.active ? 'green' : 'red'">[[ caddy.version || '-' ]]</a-tag>
+                                </div>
+                            </div>
+                            <div class="rp-stat">
+                                <div class="rp-stat-label">{{ i18n "pages.sites.service" }}</div>
+                                <div class="rp-stat-value rp-stat-mono">x-ui-caddy</div>
+                            </div>
+                            <div class="rp-stat">
+                                <div class="rp-stat-label">{{ i18n "pages.sites.port" }} 80</div>
+                                <div class="rp-stat-value">
+                                    <a-tag :color="portColor(caddy.port80Free)">[[ portText(caddy.port80Free) ]]</a-tag>
+                                </div>
+                            </div>
+                            <div class="rp-stat">
+                                <div class="rp-stat-label">{{ i18n "pages.sites.port" }} 443</div>
+                                <div class="rp-stat-value">
+                                    <a-tag :color="portColor(caddy.port443Free)">[[ portText(caddy.port443Free) ]]</a-tag>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="rp-note">
+                            <a-icon type="info-circle"></a-icon>
+                            <span>{{ i18n "pages.sites.panelHint" }}</span>
+                        </div>
+                        <div class="rp-note">
+                            <a-icon type="lock"></a-icon>
+                            <span>{{ i18n "pages.sites.componentHint" }}</span>
+                        </div>
+
+                        <template v-if="job && (job.running || job.error)">
+                            <a-divider style="margin: 14px 0 12px;"></a-divider>
+                            <div class="rp-job" style="margin-top: 0;">
+                                <div class="rp-job-head">
+                                    <strong>{{ i18n "pages.sites.job" }}</strong>
+                                    <a-tag :color="job.running ? 'blue' : 'red'">
+                                        [[ job.running ? i18n.jobRunning : i18n.jobFailed ]]
+                                    </a-tag>
+                                    <span class="rp-hint" v-if="job.action">[[ job.action ]]</span>
+                                </div>
+                                <a-progress :percent="job.progress || 0" :status="job.error ? 'exception' : 'active'"></a-progress>
+                                <div class="rp-job-meta">
+                                    <span>[[ job.step ]]</span>
+                                    <span>[[ job.message ]]</span>
+                                </div>
+                                <a-alert v-if="job.error" type="error" show-icon style="margin-top: 8px;" :message="i18n.jobFailed" :description="job.error"></a-alert>
+                            </div>
+                        </template>
+
+                        <a-divider style="margin: 14px 0 12px;"></a-divider>
+                        <div class="rp-action-bar">
+                            <div>
+                                <a-button v-if="enabled" type="danger" ghost icon="poweroff" :loading="jobRunning" @click="disable">
+                                    {{ i18n "pages.sites.disable" }}
+                                </a-button>
+                                <a-button v-else type="primary" icon="thunderbolt" :loading="jobRunning" @click="enable">
+                                    {{ i18n "pages.sites.enable" }}
+                                </a-button>
+                            </div>
+                            <div class="rp-actions">
+                                <a-button size="small" icon="sync" @click="restartCaddy" :disabled="!enabled">{{ i18n "pages.sites.restart" }}</a-button>
+                                <a-button size="small" icon="reload" @click="reloadCaddy" :disabled="!enabled">{{ i18n "pages.sites.reload" }}</a-button>
+                                <a-button size="small" type="danger" icon="delete" @click="uninstallCaddy" :disabled="enabled || jobRunning">{{ i18n "pages.sites.uninstall" }}</a-button>
+                            </div>
+                        </div>
+                        <div class="rp-hint" v-if="enabled" style="margin-top: 8px; text-align: right;">{{ i18n "pages.sites.uninstallHint" }}</div>
+                    </a-card>
+                </div>
+
+                <div v-if="tab === 'logs'">
+                    <a-card hoverable>
+                        <div slot="title"><a-icon type="file-text"></a-icon> {{ i18n "pages.sites.logs" }}</div>
+                        <div slot="extra">
+                            <a-button size="small" icon="reload" :loading="logsLoading" @click="loadLogs">{{ i18n "pages.sites.refresh" }}</a-button>
+                        </div>
+                        <span class="rp-hint">{{ i18n "pages.sites.logsHint" }}</span>
+                        <pre class="rp-log" style="margin-top: 10px;">[[ logs || i18n.noLogs ]]</pre>
+                    </a-card>
+                </div>
+
+                <a-modal :visible="siteModal.visible" @cancel="siteModal.visible=false"
+                    :title="siteModal.id ? i18n.editTitle : i18n.addTitle"
+                    :confirm-loading="siteModal.saving" :ok-text="i18n.save" :cancel-text="i18n.cancelText"
+                    :wrap-class-name="themeSwitcher.currentTheme" @ok="saveSite" width="620px"
+                    :body-style="{ maxHeight: '70vh', overflowY: 'auto' }">
+                    <a-form :label-col="{ span: 6 }" :wrapper-col="{ span: 18 }">
+                        <a-form-item :label="i18n.domain" required>
+                            <a-input v-model="siteModal.form.domain" placeholder="www.example.com" @pressEnter="saveSite"></a-input>
+                            <span class="rp-hint">{{ i18n "pages.sites.domainHint" }}</span>
+                        </a-form-item>
+                        <a-form-item :label="i18n.type">
+                            <a-radio-group v-model="siteModal.form.kind">
+                                <a-radio-button value="proxy">[[ i18n.proxy ]]</a-radio-button>
+                                <a-radio-button value="static">[[ i18n.static ]]</a-radio-button>
+                            </a-radio-group>
+                        </a-form-item>
+                        <a-form-item v-if="siteModal.form.kind === 'proxy'" :label="i18n.upstream">
+                            <a-input v-model="siteModal.form.upstream" placeholder="http://127.0.0.1:8080"></a-input>
+                            <span class="rp-hint">{{ i18n "pages.sites.upstreamHint" }}</span>
+                        </a-form-item>
+                        <a-form-item v-else :label="i18n.root">
+                            <a-input v-model="siteModal.form.root" placeholder="/var/www/site"></a-input>
+                            <span class="rp-hint">{{ i18n "pages.sites.rootHint" }}</span>
+                        </a-form-item>
+                        <a-form-item v-if="siteModal.form.kind === 'proxy'" :label="i18n.preserveHost">
+                            <a-switch v-model="siteModal.form.preserveHost"></a-switch>
+                            <span class="rp-hint">{{ i18n "pages.sites.preserveHostHint" }}</span>
+                        </a-form-item>
+                        <a-form-item v-if="siteModal.form.kind === 'proxy'" :label="i18n.skipVerify">
+                            <a-switch v-model="siteModal.form.skipVerify"></a-switch>
+                        </a-form-item>
+                        <a-form-item :label="i18n.path">
+                            <a-input v-model="siteModal.form.path" placeholder="/app"></a-input>
+                            <span class="rp-hint">{{ i18n "pages.sites.pathHint" }}</span>
+                        </a-form-item>
+                        <a-form-item v-if="siteModal.form.path" :label="i18n.stripPath">
+                            <a-switch v-model="siteModal.form.stripPath"></a-switch>
+                            <span class="rp-hint">{{ i18n "pages.sites.stripPathHint" }}</span>
+                        </a-form-item>
+                        <a-form-item :label="i18n.compress">
+                            <a-switch v-model="siteModal.form.compress"></a-switch>
+                            <span class="rp-hint">{{ i18n "pages.sites.compressHint" }}</span>
+                        </a-form-item>
+                        <a-form-item v-if="siteModal.form.kind === 'proxy'" :label="i18n.requestHeaders">
+                            <a-textarea v-model="siteModal.form.requestHeaders" :rows="3" placeholder="X-Real-IP: {remote_host}"></a-textarea>
+                            <span class="rp-hint">{{ i18n "pages.sites.requestHeadersHint" }}</span>
+                            <span class="rp-hint">{{ i18n "pages.sites.websocketHint" }}</span>
+                        </a-form-item>
+                        <a-form-item :label="i18n.responseHeaders">
+                            <a-textarea v-model="siteModal.form.responseHeaders" :rows="3" placeholder="Access-Control-Allow-Origin: *"></a-textarea>
+                            <span class="rp-hint">{{ i18n "pages.sites.responseHeadersHint" }}</span>
+                        </a-form-item>
+                        <a-form-item :label="i18n.enabled">
+                            <a-switch v-model="siteModal.form.enabled"></a-switch>
+                        </a-form-item>
+                        <a-form-item :label="i18n.cert">
+                            <a-tag color="green">{{ i18n "pages.sites.tlsAuto" }}</a-tag>
+                            <span class="rp-hint">{{ i18n "pages.sites.tlsHint" }}</span>
+                        </a-form-item>
+                    </a-form>
+                </a-modal>
+            </a-spin>
+        </a-layout-content>
+    </a-layout>
+</a-layout>
+{{template "js" .}}
+{{template "component/themeSwitcher" .}}
+<script>
+    const rpI18n = {
+        loadFailed: '{{ i18n "pages.sites.loadFailed" }}',
+        copied: '{{ i18n "pages.sites.copied" }}',
+        enableStarted: '{{ i18n "pages.sites.enableStarted" }}',
+        enableConfirmTitle: '{{ i18n "pages.sites.enableConfirmTitle" }}',
+        enableConfirm: '{{ i18n "pages.sites.enableConfirm" }}',
+        disableConfirmTitle: '{{ i18n "pages.sites.disableConfirmTitle" }}',
+        disableConfirm: '{{ i18n "pages.sites.disableConfirm" }}',
+        uninstallConfirm: '{{ i18n "pages.sites.uninstallConfirm" }}',
+        deleteConfirm: '{{ i18n "pages.sites.deleteConfirm" }}',
+        save: '{{ i18n "pages.sites.save" }}',
+        cancel: '{{ i18n "pages.sites.cancelText" }}',
+        confirm: '{{ i18n "pages.sites.confirm" }}',
+        noLogs: '{{ i18n "pages.sites.noLogs" }}',
+        certPending: '{{ i18n "pages.sites.certPending" }}',
+        certError: '{{ i18n "pages.sites.certError" }}',
+        certValid: '{{ i18n "pages.sites.certValid" }}',
+        certDays: '{{ i18n "pages.sites.certDays" }}',
+        certExpires: '{{ i18n "pages.sites.certExpires" }}',
+        certIssuer: '{{ i18n "pages.sites.certIssuer" }}',
+    };
+    const i18n = {
+        tabSites: '{{ i18n "pages.sites.tabSites" }}',
+        tabComponent: '{{ i18n "pages.sites.tabComponent" }}',
+        tabLogs: '{{ i18n "pages.sites.tabLogs" }}',
+        addSite: '{{ i18n "pages.sites.addSite" }}',
+        edit: '{{ i18n "pages.sites.edit" }}',
+        delete: '{{ i18n "pages.sites.delete" }}',
+        deleteConfirm: rpI18n.deleteConfirm,
+        confirm: rpI18n.confirm,
+        cancelText: rpI18n.cancel,
+        domain: '{{ i18n "pages.sites.domain" }}',
+        type: '{{ i18n "pages.sites.type" }}',
+        proxy: '{{ i18n "pages.sites.proxy" }}',
+        static: '{{ i18n "pages.sites.static" }}',
+        upstream: '{{ i18n "pages.sites.upstream" }}',
+        root: '{{ i18n "pages.sites.root" }}',
+        preserveHost: '{{ i18n "pages.sites.preserveHost" }}',
+        skipVerify: '{{ i18n "pages.sites.skipVerify" }}',
+        path: '{{ i18n "pages.sites.path" }}',
+        stripPath: '{{ i18n "pages.sites.stripPath" }}',
+        compress: '{{ i18n "pages.sites.compress" }}',
+        requestHeaders: '{{ i18n "pages.sites.requestHeaders" }}',
+        responseHeaders: '{{ i18n "pages.sites.responseHeaders" }}',
+        enabled: '{{ i18n "pages.sites.enabled" }}',
+        cert: '{{ i18n "pages.sites.cert" }}',
+        addTitle: '{{ i18n "pages.sites.addTitle" }}',
+        editTitle: '{{ i18n "pages.sites.editTitle" }}',
+        save: rpI18n.save,
+        installed: '{{ i18n "pages.sites.installed" }}',
+        notInstalled: '{{ i18n "pages.sites.notInstalled" }}',
+        running: '{{ i18n "pages.sites.running" }}',
+        stopped: '{{ i18n "pages.sites.stopped" }}',
+        free: '{{ i18n "pages.sites.free" }}',
+        occupied: '{{ i18n "pages.sites.occupied" }}',
+        jobRunning: '{{ i18n "pages.sites.jobRunning" }}',
+        jobDone: '{{ i18n "pages.sites.jobDone" }}',
+        jobFailed: '{{ i18n "pages.sites.jobFailed" }}',
+        noLogs: rpI18n.noLogs,
+    };
+    const newSiteForm = () => ({
+        id: '',
+        domain: '',
+        kind: 'proxy',
+        upstream: 'http://127.0.0.1:8080',
+        root: '',
+        path: '',
+        stripPath: false,
+        compress: false,
+        requestHeaders: '',
+        responseHeaders: '',
+        preserveHost: false,
+        skipVerify: false,
+        enabled: true,
+    });
+    const app = new Vue({
+        delimiters: ['[[', ']]'],
+        el: '#app',
+        data: {
+            siderDrawer,
+            themeSwitcher,
+            spinning: false,
+            tab: 'sites',
+            status: null,
+            logs: '',
+            logsLoading: false,
+            siteModal: { visible: false, saving: false, id: '', form: newSiteForm() },
+            jobTimer: null,
+            statusTimer: null,
+            columns: [
+                { title: i18n.domain, dataIndex: 'domain', scopedSlots: { customRender: 'domain' } },
+                { title: i18n.type, dataIndex: 'kind', width: 130, scopedSlots: { customRender: 'kind' } },
+                { title: i18n.upstream, dataIndex: 'upstream', scopedSlots: { customRender: 'target' } },
+                { title: i18n.cert, dataIndex: 'cert', width: 170, scopedSlots: { customRender: 'cert' } },
+                { title: i18n.enabled, dataIndex: 'enabled', width: 90, scopedSlots: { customRender: 'enabled' } },
+                { title: '{{ i18n "pages.sites.actions" }}', width: 170, scopedSlots: { customRender: 'actions' } },
+            ],
+        },
+        computed: {
+            state() { return this.status && this.status.state ? this.status.state : {}; },
+            caddy() { return this.status && this.status.caddy ? this.status.caddy : {}; },
+            sites() { return this.status && this.status.sites ? this.status.sites : []; },
+            job() { return this.state.job || null; },
+            jobRunning() { return !!(this.job && this.job.running); },
+            enabled() { return !!this.state.enabled; },
+            phase() { return this.state.phase || 'disabled'; },
+            phaseText() {
+                switch (this.phase) {
+                    case 'installing': return '{{ i18n "pages.sites.phaseInstalling" }}';
+                    case 'active': return '{{ i18n "pages.sites.phaseActive" }}';
+                    case 'disabling': return '{{ i18n "pages.sites.phaseDisabling" }}';
+                    case 'failed': return '{{ i18n "pages.sites.phaseFailed" }}';
+                    default: return '{{ i18n "pages.sites.phaseDisabled" }}';
+                }
+            },
+            phaseColor() {
+                switch (this.phase) {
+                    case 'active': return 'green';
+                    case 'failed': return 'red';
+                    case 'installing':
+                    case 'disabling': return 'blue';
+                    default: return 'default';
+                }
+            },
+        },
+        methods: {
+            loading(spinning = true) { this.spinning = spinning; },
+            async quietGet(url) {
+                try {
+                    const resp = await axios.get(url);
+                    return resp.data;
+                } catch (e) {
+                    return null;
+                }
+            },
+            async getStatus(showError = true) {
+                if (showError) this.loading(true);
+                const data = await this.quietGet('/xui/API/reverseproxy/status');
+                if (data && data.success) {
+                    this.status = data.obj;
+                    if (this.jobRunning) this.startJobPolling();
+                } else if (showError) {
+                    this.$message.error(rpI18n.loadFailed);
+                }
+                if (showError) this.loading(false);
+            },
+            onTabChange(key) {
+                this.tab = key;
+                if (key === 'logs') this.loadLogs();
+            },
+            siteTarget(record) {
+                return record.kind === 'static' ? record.root : record.upstream;
+            },
+            portColor(free) {
+                return free ? 'green' : (this.caddy.active ? 'blue' : 'orange');
+            },
+            portText(free) {
+                return free ? i18n.free : (this.caddy.active ? 'Caddy' : i18n.occupied);
+            },
+            certColor(cert) {
+                if (!cert || cert.error) return 'orange';
+                if (!cert.valid) return 'red';
+                if (cert.daysLeft <= 7) return 'orange';
+                return 'green';
+            },
+            certText(cert) {
+                if (!cert || cert.error) return rpI18n.certPending;
+                if (!cert.valid) return rpI18n.certError;
+                return `${rpI18n.certValid} ${cert.daysLeft}${rpI18n.certDays}`;
+            },
+            certTooltip(cert) {
+                if (!cert) return '';
+                if (cert.error) return cert.error;
+                return `${rpI18n.certIssuer}: ${cert.issuer || '-'}\n${rpI18n.certExpires}: ${cert.notAfter || '-'}`;
+            },
+            startJobPolling() {
+                this.stopJobPolling();
+                this.jobTimer = setInterval(async () => {
+                    const data = await this.quietGet('/xui/API/reverseproxy/status');
+                    if (!data || !data.success || !data.obj) return;
+                    this.status = data.obj;
+                    if (!this.jobRunning) {
+                        this.stopJobPolling();
+                        if (this.enabled) {
+                            this.tab = 'sites';
+                            this.$message.success('{{ i18n "pages.sites.enableFinished" }}');
+                        }
+                    }
+                }, 1500);
+            },
+            stopJobPolling() {
+                if (this.jobTimer) {
+                    clearInterval(this.jobTimer);
+                    this.jobTimer = null;
+                }
+            },
+            enable() {
+                this.$confirm({
+                    title: rpI18n.enableConfirmTitle,
+                    content: rpI18n.enableConfirm,
+                    okText: i18n.confirm,
+                    cancelText: i18n.cancelText,
+                    class: themeSwitcher.currentTheme,
+                    onOk: async () => {
+                        const msg = await HttpUtil.post('/xui/API/reverseproxy/enable');
+                        if (msg.success) {
+                            this.tab = 'component';
+                            this.$message.success(rpI18n.enableStarted);
+                            await this.getStatus(false);
+                            this.startJobPolling();
+                        }
+                    },
+                });
+            },
+            disable() {
+                this.$confirm({
+                    title: rpI18n.disableConfirmTitle,
+                    content: rpI18n.disableConfirm,
+                    okText: i18n.confirm,
+                    cancelText: i18n.cancelText,
+                    okType: 'danger',
+                    class: themeSwitcher.currentTheme,
+                    onOk: async () => {
+                        const msg = await HttpUtil.post('/xui/API/reverseproxy/disable');
+                        if (msg.success) {
+                            this.tab = 'component';
+                            await this.getStatus(false);
+                            this.startJobPolling();
+                        }
+                    },
+                });
+            },
+            async restartCaddy() {
+                const msg = await HttpUtil.post('/xui/API/reverseproxy/restart');
+                if (msg.success) this.getStatus(false);
+            },
+            async reloadCaddy() {
+                const msg = await HttpUtil.post('/xui/API/reverseproxy/reload');
+                if (msg.success) this.getStatus(false);
+            },
+            uninstallCaddy() {
+                this.$confirm({
+                    title: '{{ i18n "pages.sites.uninstall" }}',
+                    content: rpI18n.uninstallConfirm,
+                    okText: i18n.confirm,
+                    cancelText: i18n.cancelText,
+                    okType: 'danger',
+                    class: themeSwitcher.currentTheme,
+                    onOk: async () => {
+                        const msg = await HttpUtil.post('/xui/API/reverseproxy/uninstall');
+                        if (msg.success) this.getStatus(false);
+                    },
+                });
+            },
+            openAdd() {
+                this.siteModal.id = '';
+                this.siteModal.form = newSiteForm();
+                this.siteModal.visible = true;
+            },
+            openEdit(record) {
+                this.siteModal.id = record.id;
+                this.siteModal.form = {
+                    id: record.id,
+                    domain: record.domain,
+                    kind: record.kind || 'proxy',
+                    upstream: record.upstream || '',
+                    root: record.root || '',
+                    path: record.path || '',
+                    stripPath: !!record.stripPath,
+                    compress: !!record.compress,
+                    requestHeaders: record.requestHeaders || '',
+                    responseHeaders: record.responseHeaders || '',
+                    preserveHost: !!record.preserveHost,
+                    skipVerify: !!record.skipVerify,
+                    enabled: !!record.enabled,
+                };
+                this.siteModal.visible = true;
+            },
+            async saveSite() {
+                const form = this.siteModal.form;
+                if (!form.domain) {
+                    this.$message.error(i18n.domain);
+                    return;
+                }
+                this.siteModal.saving = true;
+                const url = this.siteModal.id ? '/xui/API/reverseproxy/sites/update' : '/xui/API/reverseproxy/sites/add';
+                const msg = await HttpUtil.post(url, form);
+                this.siteModal.saving = false;
+                if (msg.success) {
+                    this.siteModal.visible = false;
+                    await this.getStatus(false);
+                }
+            },
+            async deleteSite(record) {
+                const msg = await HttpUtil.post('/xui/API/reverseproxy/sites/delete', { id: record.id });
+                if (msg.success) this.getStatus(false);
+            },
+            async toggleSite(record, checked) {
+                const msg = await HttpUtil.post('/xui/API/reverseproxy/sites/toggle', { id: record.id, enabled: checked });
+                if (msg.success) this.getStatus(false);
+            },
+            async loadLogs() {
+                this.logsLoading = true;
+                const msg = await HttpUtil.get('/xui/API/reverseproxy/logs');
+                if (msg.success && msg.obj) this.logs = msg.obj.logs || '';
+                this.logsLoading = false;
+            },
+        },
+        async mounted() {
+            await this.getStatus(false);
+            this.statusTimer = setInterval(() => this.getStatus(false), 15000);
+        },
+        beforeDestroy() {
+            this.stopJobPolling();
+            if (this.statusTimer) clearInterval(this.statusTimer);
+        },
+    });
+</script>
+</body>
+</html>

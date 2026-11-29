@@ -33,6 +33,7 @@ func (a *OutboundController) initRouter(g *gin.RouterGroup) {
 	g.POST("/resetAllTraffics", a.resetAllTraffics)
 	g.POST("/onlines", a.onlines)
 	g.POST("/test", a.test)
+	g.POST("/speedTest", a.speedTest)
 	g.POST("/reverseTags", a.getClientReverseTags)
 }
 
@@ -139,5 +140,15 @@ func (a *OutboundController) test(c *gin.Context) {
 		return
 	}
 	result, err := a.outboundService.TestOutbound(id)
+	jsonObj(c, result, err)
+}
+
+func (a *OutboundController) speedTest(c *gin.Context) {
+	id, err := strconv.Atoi(c.PostForm("id"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.outbounds.speedTest"), err)
+		return
+	}
+	result, err := a.outboundService.SpeedTestOutbound(id)
 	jsonObj(c, result, err)
 }

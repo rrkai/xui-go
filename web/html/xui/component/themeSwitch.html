@@ -171,14 +171,16 @@
             <div v-else class="hw-muted">{{ i18n "pages.hardware.noData" }}</div>
             <div v-if="hw.partitions.length" class="hw-partitions">
               <div class="hw-partition-title">{{ i18n "pages.hardware.partitions" }}</div>
-              <div v-for="part in hw.partitions" :key="part.mountpoint + part.device" class="hw-partition">
-                <div class="hw-row">
-                  <span class="hw-label hw-mono">[[ part.mountpoint ]]</span>
-                  <span class="hw-value">[[ fmtBytes(part.used) ]] / [[ fmtBytes(part.total) ]]</span>
+              <div class="hw-partition-grid">
+                <div v-for="part in hw.partitions" :key="part.mountpoint + part.device" class="hw-partition">
+                  <div class="hw-row">
+                    <span class="hw-label hw-mono">[[ part.mountpoint ]]</span>
+                    <span class="hw-value">[[ fmtBytes(part.used) ]] / [[ fmtBytes(part.total) ]]</span>
+                  </div>
+                  <a-progress :percent="clampPercent(part.usedPercent)" :show-info="false" :stroke-width="4"
+                    :stroke-color="usageColor(part.usedPercent)" :trail-color="trailColor()" />
+                  <div class="hw-sub hw-mono">[[ part.device ]] · [[ part.fstype ]]</div>
                 </div>
-                <a-progress :percent="clampPercent(part.usedPercent)" :show-info="false" :stroke-width="5"
-                  :stroke-color="usageColor(part.usedPercent)" :trail-color="trailColor()" />
-                <div class="hw-sub hw-mono">[[ part.device ]] · [[ part.fstype ]]</div>
               </div>
             </div>
           </div>
@@ -188,21 +190,16 @@
               <a-icon type="global" />
               <span>{{ i18n "pages.hardware.network" }}</span>
             </div>
-            <div v-if="hw.networks.length" class="hw-networks">
+            <div v-if="hw.networks.length" class="hw-net-grid">
               <div v-for="net in hw.networks" :key="net.name" class="hw-net">
-                <div class="hw-row">
-                  <span class="hw-label">
-                    <strong class="hw-net-name">[[ net.name ]]</strong>
-                    <a-tag v-if="net.up" color="green" class="hw-net-tag">{{ i18n "pages.hardware.up" }}</a-tag>
-                    <a-tag v-else class="hw-net-tag">{{ i18n "pages.hardware.down" }}</a-tag>
-                  </span>
-                  <span class="hw-value">[[ fmtSpeed(net.speedMbps) ]]</span>
+                <div class="hw-net-head">
+                  <strong class="hw-net-name">[[ net.name ]]</strong>
+                  <a-tag v-if="net.up" color="green" class="hw-net-tag">{{ i18n "pages.hardware.up" }}</a-tag>
+                  <a-tag v-else class="hw-net-tag">{{ i18n "pages.hardware.down" }}</a-tag>
+                  <span class="hw-net-speed">[[ fmtSpeed(net.speedMbps) ]]</span>
                 </div>
-                <div class="hw-sub hw-mono">
-                  MAC [[ net.mac || '—' ]] · MTU [[ net.mtu || '—' ]]
-                </div>
-                <div v-for="ip in net.ipv4" :key="net.name + ip" class="hw-sub hw-mono">IPv4 [[ ip ]]</div>
-                <div v-for="ip in net.ipv6" :key="net.name + ip" class="hw-sub hw-mono">IPv6 [[ ip ]]</div>
+                <div class="hw-sub hw-mono">MAC [[ net.mac || '—' ]] · MTU [[ net.mtu || '—' ]]</div>
+                <div class="hw-sub hw-mono">[[ netIps(net) ]]</div>
               </div>
             </div>
             <div v-else class="hw-muted">{{ i18n "pages.hardware.noData" }}</div>
@@ -317,6 +314,12 @@
       fmtSpeed(mbps) {
         const value = Number(mbps) || 0;
         return value > 0 ? value + ' Mbps' : '—';
+      },
+      netIps(net) {
+        const parts = [];
+        (net.ipv4 || []).forEach(function (ip) { parts.push('IPv4 ' + ip); });
+        (net.ipv6 || []).forEach(function (ip) { parts.push('IPv6 ' + ip); });
+        return parts.length ? parts.join(' · ') : 'IPv4 —';
       },
       joinText(first, second) {
         return [first, second].filter(function (item) { return item; }).join(' ') || '—';

@@ -64,7 +64,7 @@ install_dependencies() {
 
 gen_random_string() {
     local length="$1"
-    local random_string=$(LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom | fold -w "$length" | head -n 1)
+    local random_string=$(head -c $((length * 32)) /dev/urandom | LC_ALL=C tr -dc 'a-zA-Z0-9' | cut -c "1-${length}")
     echo "$random_string"
 }
 

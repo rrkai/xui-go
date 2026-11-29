@@ -10,12 +10,13 @@ import (
 
 type APIController struct {
 	BaseController
-	inboundController     *InboundController
-	outboundController    *OutboundController
-	routingRuleController *RoutingRuleController
-	serverController      *ServerController
-	syncService           service.NodeSyncService
-	Tgbot                 service.Tgbot
+	inboundController      *InboundController
+	outboundController     *OutboundController
+	routingRuleController  *RoutingRuleController
+	reverseProxyController *ReverseProxyController
+	serverController       *ServerController
+	syncService            service.NodeSyncService
+	Tgbot                  service.Tgbot
 }
 
 func NewAPIController(g *gin.RouterGroup, s *ServerController) *APIController {
@@ -35,6 +36,9 @@ func (a *APIController) initRouter(g *gin.RouterGroup) {
 	a.routingApi(api)
 	a.serverApi(api)
 	a.nodeSyncApi(api)
+
+	a.reverseProxyController = &ReverseProxyController{}
+	a.reverseProxyController.initRouter(api)
 }
 
 func (a *APIController) nodeSyncApi(api *gin.RouterGroup) {
@@ -155,6 +159,7 @@ func (a *APIController) outboundApi(api *gin.RouterGroup) {
 		{"POST", "/resetAllTraffics", a.outboundController.resetAllTraffics},
 		{"POST", "/onlines", a.outboundController.onlines},
 		{"POST", "/test", a.outboundController.test},
+		{"POST", "/speedTest", a.outboundController.speedTest},
 		{"POST", "/reverseTags", a.outboundController.getClientReverseTags},
 	}
 

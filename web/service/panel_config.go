@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/alireza0/x-ui/config"
 	"github.com/alireza0/x-ui/logger"
 )
 
 const panelConfigFileName = "panel.json"
+
+// All panel.json writers do a read-modify-write; serialize them so the title
+// and reverse proxy settings cannot drop each other.
+var panelConfigWriteMu sync.Mutex
 
 func panelConfigPath() string {
 	return filepath.Join(config.GetDBFolderPath(), panelConfigFileName)
@@ -56,6 +61,15 @@ func readPanelTitleFile(path string) (string, bool, error) {
 }
 
 func writePanelTitleFile(path string, title string) error {
+	return writePanelConfigValue(path, "title", title)
+}
+
+// writePanelConfigValue updates one key while preserving every other key,
+// including settings written by a newer build.
+func writePanelConfigValue(path string, key string, value interface{}) error {
+	panelConfigWriteMu.Lock()
+	defer panelConfigWriteMu.Unlock()
+
 	cfg := make(map[string]json.RawMessage)
 	if existing, err := readPanelConfig(path); err == nil {
 		cfg = existing
@@ -63,11 +77,11 @@ func writePanelTitleFile(path string, title string) error {
 		logger.Warning("replace invalid panel config:", err)
 	}
 
-	rawTitle, err := json.Marshal(title)
+	rawValue, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	cfg["title"] = rawTitle
+	cfg[key] = rawValue
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
