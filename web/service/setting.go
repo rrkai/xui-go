@@ -643,11 +643,24 @@ func (s *SettingService) GetBasePath() (string, error) {
 }
 
 func (s *SettingService) GetPanelTitle() (string, error) {
+	title, found, err := readPanelTitleFile(panelConfigPath())
+	if found {
+		return title, nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		logger.Debug("read panel config failed, using database title:", err)
+	}
 	return s.getString("panelTitle")
 }
 
 func (s *SettingService) SetPanelTitle(title string) error {
-	return s.setString("panelTitle", title)
+	if err := writePanelTitleFile(panelConfigPath(), title); err != nil {
+		return err
+	}
+	if err := s.setString("panelTitle", title); err != nil {
+		logger.Warning("save legacy panel title failed:", err)
+	}
+	return nil
 }
 
 func (s *SettingService) GetSyncPanelAddress() (string, error) {

@@ -320,6 +320,12 @@ func (s *Server) Start() (err error) {
 		logger.Warning("check panel identity failed:", err)
 	}
 
+	// The title lives in panel.json so a restored database cannot rename this
+	// panel. Seed the file once from the legacy database setting.
+	if err := (&service.SettingService{}).EnsurePanelTitleFile(); err != nil {
+		logger.Warning("prepare panel title file failed:", err)
+	}
+
 	// If the panel crashed while port 80 was temporarily freed for a
 	// certificate request, bring the stopped service back up.
 	go service.RecoverPort80Release()

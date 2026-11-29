@@ -592,6 +592,12 @@ func (s *ServerService) ImportDB(file multipart.File) error {
 		return common.NewErrorf("Error resetting file reader: %v", err)
 	}
 
+	// Make sure the title file exists with this panel's current title before
+	// the imported database can replace the legacy setting.
+	if err := (&SettingService{}).EnsurePanelTitleFile(); err != nil {
+		logger.Warning("prepare panel title file before import failed:", err)
+	}
+
 	// Save the file as temporary file
 	tempPath := fmt.Sprintf("%s.temp", config.GetDBPath())
 	// Remove the existing fallback file (if any) before creating one

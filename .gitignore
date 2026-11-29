@@ -15,5 +15,6 @@ dist/
 release/
 /release.sh
 /x-ui
+panel.json
 .DS_Store
 /dev/
