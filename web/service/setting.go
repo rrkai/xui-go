@@ -74,7 +74,7 @@ var defaultValueMap = map[string]string{
 	"subJsonMux":         "",
 	"subJsonRules":       "",
 	"warp":               "",
-	"ipBlockAfterRemove": "true",
+	"ipBlockAfterRemove": "false",
 	"backupEnable":       "false",
 	"backupTime":         "05:00",
 	"backupFrequency":    "daily",
