@@ -859,6 +859,12 @@ func releasePort80Local() (*port80Release, error) {
 		return nil, fmt.Errorf("记录 80 端口服务恢复信息失败：%v", err)
 	}
 	if err := systemctlAction("stop", occ.Unit); err != nil {
+		// The unit may have stopped despite the timeout; bring it back
+		// before dropping the recovery record.
+		if rerr := systemctlAction("start", occ.Unit); rerr != nil {
+			logger.Error("Failed to restart ", occ.Unit, " after a failed stop: ", rerr)
+			return nil, fmt.Errorf("停止服务 %s 失败：%v，且未能重新启动，请手动启动", occ.Unit, err)
+		}
 		clearReleaseRecord()
 		return nil, fmt.Errorf("停止服务 %s 失败：%v", occ.Unit, err)
 	}
@@ -866,7 +872,10 @@ func releasePort80Local() (*port80Release, error) {
 	deadline := time.Now().Add(10 * time.Second)
 	for !canListenPort80() {
 		if time.Now().After(deadline) {
-			_ = systemctlAction("start", occ.Unit)
+			if rerr := systemctlAction("start", occ.Unit); rerr != nil {
+				// Keep the recovery record so the next panel start retries.
+				return nil, fmt.Errorf("服务 %s 已停止但 80 端口仍被占用，且重新启动失败：%v，请手动启动", occ.Unit, rerr)
+			}
 			clearReleaseRecord()
 			return nil, fmt.Errorf("服务 %s 已停止但 80 端口仍被占用", occ.Unit)
 		}
@@ -1268,6 +1277,7 @@ func (s *AutoCertService) attemptRenewal(state AutoCertState, expired bool) {
 			state.FailCount = 0
 			state.NextAttemptAt = time.Time{}
 			state.GivenUp = false
+			state.ProviderSwitched = false
 			_ = saveState(state)
 			logger.Infof("Panel certificate renewed via Caddy for %s", state.Target)
 			return

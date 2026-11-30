@@ -349,11 +349,55 @@ func ToggleReverseProxySite(id string, enabled bool) (*ReverseProxyState, error)
 }
 
 func RestartReverseProxyCaddy() error {
-	return restartCaddy()
+	return runCaddyControl(func() error { return restartCaddy() })
 }
 
 func ReloadReverseProxyCaddy() error {
-	return caddyReload()
+	return runCaddyControl(func() error { return caddyReload() })
+}
+
+// runCaddyControl serializes manual Caddy operations with site edits and
+// refuses to start a stopped Caddy while the panel reports it as disabled.
+func runCaddyControl(action func() error) error {
+	reverseProxyMu.Lock()
+	defer reverseProxyMu.Unlock()
+	st, err := readReverseProxyState()
+	if err != nil {
+		return err
+	}
+	if !st.Enabled || st.Phase != reverseProxyPhaseActive {
+		return fmt.Errorf("网站反代组件未启用")
+	}
+	if st.Job != nil && st.Job.Running {
+		return fmt.Errorf("反代任务执行中，请稍候")
+	}
+	return action()
+}
+
+// ClearStaleReverseProxyJob releases a job that a previous panel process left
+// marked as running; the flag is persisted and would block every action.
+func ClearStaleReverseProxyJob() {
+	reverseProxyMu.Lock()
+	defer reverseProxyMu.Unlock()
+	st, err := readReverseProxyState()
+	if err != nil || st.Job == nil || !st.Job.Running {
+		return
+	}
+	st.Job.Running = false
+	st.Job.Step = "interrupted"
+	st.Job.Message = "面板重启，任务已中断"
+	st.Job.Error = "面板在任务执行中退出，请检查 Caddy 状态后再操作"
+	st.Job.Progress = 100
+	st.Job.FinishedAt = time.Now().Unix()
+	if st.Phase == reverseProxyPhaseInstalling || st.Phase == reverseProxyPhaseDisabling {
+		st.Phase = reverseProxyPhaseFailed
+		st.LastError = st.Job.Error
+	}
+	if err := writeReverseProxyState(st); err != nil {
+		logger.Warning("clear stale reverse proxy job failed: ", err)
+		return
+	}
+	logger.Warning("cleared stale reverse proxy job: ", st.Job.Action, " ", st.Job.Step)
 }
 
 func UninstallReverseProxy() error {

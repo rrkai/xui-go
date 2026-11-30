@@ -46,6 +46,7 @@ func runWebServer() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	service.ClearStaleReverseProxyJob()
 
 	var server *web.Server
 

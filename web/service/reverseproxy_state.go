@@ -70,6 +70,7 @@ type ReverseProxyState struct {
 
 var reverseProxySiteDomainRegex = regexp.MustCompile(`^(?i)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 var reverseProxyHeaderNameRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var reverseProxyUpstreamHostRegex = regexp.MustCompile(`^[A-Za-z0-9.:\[\]-]+$`)
 
 func newReverseProxyState() *ReverseProxyState {
 	return &ReverseProxyState{
@@ -238,6 +239,11 @@ func validateReverseProxySite(site *ReverseProxySite) error {
 		u, err := url.Parse(site.Upstream)
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return fmt.Errorf("上游地址必须是 http:// 或 https:// 开头")
+		}
+		// Go's URL parser accepts quotes and other characters in the host,
+		// which would break out of the Caddyfile token.
+		if !reverseProxyUpstreamHostRegex.MatchString(u.Host) {
+			return fmt.Errorf("上游地址主机部分包含不支持的字符")
 		}
 		if u.Path != "" && u.Path != "/" {
 			return fmt.Errorf("上游地址不要带路径，请把路径填到“路径前缀”")

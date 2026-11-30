@@ -4,6 +4,15 @@ const ONE_GB = ONE_MB * 1024;
 const ONE_TB = ONE_GB * 1024;
 const ONE_PB = ONE_TB * 1024;
 
+function escapeHtml(text) {
+    return String(text)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 function sizeFormat(size) {
     if (size < ONE_KB) {
         return size.toFixed(0) + " B";

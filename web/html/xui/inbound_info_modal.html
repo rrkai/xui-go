@@ -322,7 +322,7 @@
                         <a-col :span="22" style="overflow-wrap: anywhere;">
                             <a-tag color="blue">Config</a-tag>
                             <div 
-                            v-html="infoModal.links[index].replaceAll(`\n`,`<br />`)"
+                            v-html="renderLinkText(infoModal.links[index])"
                             style="border-radius: 1rem; padding: 0.5rem;"
                             class="client-table-odd-row"></div>
                         </a-col>
@@ -426,6 +426,9 @@
 
             statsColor(stats) {
                 return usageColor(stats.up + stats.down, app.trafficDiff, stats.total);
+            },
+            renderLinkText(text) {
+                return escapeHtml(text).replaceAll('\n', '<br />');
             },
             getRemStats() {
                 remained = this.infoModal.clientStats.total - this.infoModal.clientStats.up - this.infoModal.clientStats.down;

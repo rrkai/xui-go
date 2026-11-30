@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/alireza0/x-ui/database/model"
 	"github.com/alireza0/x-ui/logger"
 	"github.com/alireza0/x-ui/util/json_util"
 	"github.com/alireza0/x-ui/xray"
@@ -85,6 +86,71 @@ func RemoveIndex(s []interface{}, index int) []interface{} {
 	return append(s[:index], s[index+1:]...)
 }
 
+// prepareInboundClients filters clients that are disabled or out of traffic
+// and strips x-ui-only fields so the Xray core accepts them. Hot reloads must
+// go through it as well, otherwise a sync would revive blocked clients that a
+// full restart filters out.
+func prepareInboundClients(inbound *model.Inbound) error {
+	settings := map[string]interface{}{}
+	if err := json.Unmarshal([]byte(inbound.Settings), &settings); err != nil {
+		return nil
+	}
+	clients, ok := settings["clients"].([]interface{})
+	if !ok {
+		return nil
+	}
+	// check users active or not
+	clientStats := inbound.ClientStats
+	for _, clientTraffic := range clientStats {
+		indexDecrease := 0
+		for index, client := range clients {
+			c, ok := client.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if c["email"] == clientTraffic.Email {
+				if !clientTraffic.Enable {
+					clients = RemoveIndex(clients, index-indexDecrease)
+					indexDecrease++
+				}
+			}
+		}
+	}
+
+	// clear client config for additional parameters
+	var final_clients []interface{}
+	for _, client := range clients {
+		c, ok := client.(map[string]interface{})
+		if !ok {
+			continue
+		}
+
+		if c["enable"] != nil {
+			if enable, ok := c["enable"].(bool); ok && !enable {
+				continue
+			}
+		}
+		for key := range c {
+			if key != "email" && key != "id" && key != "password" && key != "flow" && key != "method" && key != "auth" && key != "reverse" {
+				delete(c, key)
+			}
+			if flow, ok := c["flow"].(string); ok && flow == "xtls-rprx-vision-udp443" {
+				c["flow"] = "xtls-rprx-vision"
+			}
+		}
+		final_clients = append(final_clients, interface{}(c))
+	}
+
+	settings["clients"] = final_clients
+	modifiedSettings, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+
+	inbound.Settings = string(modifiedSettings)
+	return nil
+}
+
 func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	templateConfig, err := s.settingService.GetXrayConfigTemplate()
 	if err != nil {
@@ -112,55 +178,8 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		if !inbound.Enable {
 			continue
 		}
-		// get settings clients
-		settings := map[string]interface{}{}
-		json.Unmarshal([]byte(inbound.Settings), &settings)
-		clients, ok := settings["clients"].([]interface{})
-		if ok {
-			// check users active or not
-			clientStats := inbound.ClientStats
-			for _, clientTraffic := range clientStats {
-				indexDecrease := 0
-				for index, client := range clients {
-					c := client.(map[string]interface{})
-					if c["email"] == clientTraffic.Email {
-						if !clientTraffic.Enable {
-							clients = RemoveIndex(clients, index-indexDecrease)
-							indexDecrease++
-						}
-					}
-				}
-			}
-
-			// clear client config for additional parameters
-			var final_clients []interface{}
-			for _, client := range clients {
-
-				c := client.(map[string]interface{})
-
-				if c["enable"] != nil {
-					if enable, ok := c["enable"].(bool); ok && !enable {
-						continue
-					}
-				}
-				for key := range c {
-					if key != "email" && key != "id" && key != "password" && key != "flow" && key != "method" && key != "auth" && key != "reverse" {
-						delete(c, key)
-					}
-					if flow, ok := c["flow"].(string); ok && flow == "xtls-rprx-vision-udp443" {
-						c["flow"] = "xtls-rprx-vision"
-					}
-				}
-				final_clients = append(final_clients, interface{}(c))
-			}
-
-			settings["clients"] = final_clients
-			modifiedSettings, err := json.MarshalIndent(settings, "", "  ")
-			if err != nil {
-				return nil, err
-			}
-
-			inbound.Settings = string(modifiedSettings)
+		if err := prepareInboundClients(inbound); err != nil {
+			return nil, err
 		}
 
 		if len(inbound.StreamSettings) > 0 {

@@ -1617,6 +1617,11 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 				cloned.Tag = fmt.Sprintf("inbound-%v:%v", cloned.Listen, cloned.Port)
 			}
 		}
+		// Traffic counters belong to the local panel; never take the peer's.
+		if old, ok := oldInboundByTag[cloned.Tag]; ok {
+			cloned.Up = old.Up
+			cloned.Down = old.Down
+		}
 		newInbounds = append(newInbounds, &cloned)
 	}
 	newInboundByTag := make(map[string]*model.Inbound, len(newInbounds))
@@ -1641,6 +1646,8 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 
 	result := &SyncApplyResult{}
 	seenEmails := make(map[string]bool)
+	statsByInboundID := make(map[int][]xray.ClientTraffic, len(newInbounds))
+	now := time.Now().Unix() * 1000
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("1 = 1").Delete(&xray.ClientTraffic{}).Error; err != nil {
 			return err
@@ -1661,20 +1668,33 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 				}
 				seenEmails[client.Email] = true
 				traffic := trafficByEmail[client.Email]
-				if traffic == nil {
+				isNew := traffic == nil
+				if isNew {
 					traffic = &xray.ClientTraffic{}
 				} else {
 					traffic.Id = 0
 				}
+				enable := client.Enable
+				if !isNew && !traffic.Enable && enable && limitsStillBlock(traffic, client, now) {
+					// A client blocked for quota or expiry stays blocked until
+					// the merged limits actually clear it; syncing is not an
+					// explicit re-enable.
+					enable = false
+				}
 				traffic.InboundId = inbound.Id
 				traffic.Email = client.Email
-				traffic.Enable = client.Enable
+				traffic.Enable = enable
 				traffic.Total = client.TotalGB
 				traffic.ExpiryTime = client.ExpiryTime
 				traffic.Reset = client.Reset
 				if err := tx.Create(traffic).Error; err != nil {
 					return err
 				}
+				statsByInboundID[inbound.Id] = append(statsByInboundID[inbound.Id], xray.ClientTraffic{
+					InboundId: inbound.Id,
+					Email:     client.Email,
+					Enable:    enable,
+				})
 			}
 		}
 
@@ -1781,10 +1801,10 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 			if exists && inboundSyncSignature(old) == inboundSyncSignature(inbound) {
 				continue
 			}
-			payload, err := json.MarshalIndent(inbound.GenXrayInboundConfig(), "", "  ")
+			payload, err := buildInboundReloadPayload(inbound, statsByInboundID[inbound.Id])
 			if err != nil {
 				needRestart = true
-				result.Warnings = append(result.Warnings, fmt.Sprintf("入站 %s 序列化失败: %v", inbound.Tag, err))
+				result.Warnings = append(result.Warnings, fmt.Sprintf("入站 %s 热加载配置生成失败: %v", inbound.Tag, err))
 				continue
 			}
 			if err := api.AddInbound(payload); err != nil {
@@ -1828,6 +1848,27 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 	}
 	result.HotReload = running && !needRestart
 	return result, nil
+}
+
+// buildInboundReloadPayload builds the Xray API payload for a sync hot
+// reload. It mirrors the full config build so disabled and out-of-traffic
+// clients are not revived by a reload.
+func buildInboundReloadPayload(inbound *model.Inbound, stats []xray.ClientTraffic) ([]byte, error) {
+	reload := *inbound
+	reload.ClientStats = stats
+	if err := prepareInboundClients(&reload); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(reload.GenXrayInboundConfig(), "", "  ")
+}
+
+// limitsStillBlock reports whether the merged limits would leave the client
+// over quota or expired, so the sync must not lift the local block.
+func limitsStillBlock(old *xray.ClientTraffic, client *model.Client, now int64) bool {
+	if client.TotalGB > 0 && old.Up+old.Down >= client.TotalGB {
+		return true
+	}
+	return client.ExpiryTime > 0 && client.ExpiryTime <= now
 }
 
 func inboundSyncSignature(inbound *model.Inbound) string {
