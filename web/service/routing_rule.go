@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"sync"
 
 	"github.com/alireza0/x-ui/database"
 	"github.com/alireza0/x-ui/database/model"
@@ -54,13 +55,60 @@ func (s *RoutingRuleService) GetRoutingMeta() (map[string]interface{}, error) {
 	return meta, nil
 }
 
+// routingRuleMu serializes every delete-all/add-all pass over the runtime rules;
+// interleaved passes would leave duplicated or misordered rules in Xray.
+var routingRuleMu sync.Mutex
+
+func (s *RoutingRuleService) templateBalancerTags() (map[string]bool, error) {
+	meta, err := s.GetRoutingMeta()
+	if err != nil {
+		return nil, err
+	}
+	tags := make(map[string]bool)
+	list, _ := meta["balancers"].([]interface{})
+	for _, item := range list {
+		if b, ok := item.(map[string]interface{}); ok {
+			if tag, _ := b["tag"].(string); tag != "" {
+				tags[tag] = true
+			}
+		}
+	}
+	return tags, nil
+}
+
+func (s *RoutingRuleService) validateRules(rules []*model.RoutingRule) ([][]byte, error) {
+	ruleJSONs := make([][]byte, 0, len(rules))
+	for _, r := range rules {
+		ruleJSON, err := r.RuleJSON()
+		if err != nil {
+			return nil, err
+		}
+		ruleJSONs = append(ruleJSONs, ruleJSON)
+	}
+	balancerTags, err := s.templateBalancerTags()
+	if err != nil {
+		return nil, err
+	}
+	if err := xray.ValidateRoutingRules(ruleJSONs, balancerTags); err != nil {
+		return nil, err
+	}
+	return ruleJSONs, nil
+}
+
 // SaveAllRules replaces the whole set of routing rules at once.
-// Rules are first pushed to the running xray-core via API; only if xray accepts
-// them are they persisted to the database. The slice order defines the priority.
+// Rules are validated before any runtime rule is removed, then pushed to the
+// running xray-core and persisted. The slice order defines the priority.
 func (s *RoutingRuleService) SaveAllRules(rules []*model.RoutingRule) (bool, error) {
 	if err := normalizeRules(rules); err != nil {
 		return false, err
 	}
+	ruleJSONs, err := s.validateRules(rules)
+	if err != nil {
+		return false, err
+	}
+
+	routingRuleMu.Lock()
+	defer routingRuleMu.Unlock()
 
 	type ruleSnapshot struct {
 		canonical string
@@ -73,16 +121,6 @@ func (s *RoutingRuleService) SaveAllRules(rules []*model.RoutingRule) (bool, err
 	oldByTag := make(map[string]ruleSnapshot, len(oldRules))
 	for _, r := range oldRules {
 		oldByTag[r.Tag] = ruleSnapshot{canonical: canonicalRule(r.RawJson), sort: r.Sort}
-	}
-
-	// Validate every rule can be serialized before touching xray or the database.
-	ruleJSONs := make([][]byte, 0, len(rules))
-	for _, r := range rules {
-		ruleJSON, err := r.RuleJSON()
-		if err != nil {
-			return false, err
-		}
-		ruleJSONs = append(ruleJSONs, ruleJSON)
 	}
 
 	needRestart := false
@@ -104,8 +142,9 @@ func (s *RoutingRuleService) SaveAllRules(rules []*model.RoutingRule) (bool, err
 		}
 		for _, ruleJSON := range ruleJSONs {
 			if err := s.xrayApi.AddRule(ruleJSON, true); err != nil {
-				// xray rejected the rule: keep the database untouched and ask for a
+				// Old runtime rules are already gone: keep the database untouched and
 				// restart so the previous (still stored) rules get restored.
+				logger.Warning("Unable to apply routing rule by api, falling back to restart:", err)
 				isNeedXrayRestart.Store(true)
 				return true, err
 			}
@@ -146,6 +185,8 @@ func (s *RoutingRuleService) SaveAllRules(rules []*model.RoutingRule) (bool, err
 }
 
 func (s *RoutingRuleService) ReplaceBalancerTag(oldTag, newTag string) error {
+	routingRuleMu.Lock()
+	defer routingRuleMu.Unlock()
 	rules, err := s.GetAllRules()
 	if err != nil {
 		return err
@@ -173,7 +214,7 @@ func (s *RoutingRuleService) ReplaceBalancerTag(oldTag, newTag string) error {
 	if !changed {
 		return nil
 	}
-	needRestart, err := s.ReloadRoutingRules()
+	needRestart, err := s.reloadRoutingRulesLocked()
 	if err != nil {
 		return err
 	}
@@ -260,8 +301,12 @@ func normalizeRules(rules []*model.RoutingRule) error {
 // ReplaceRulesToDB stores the rules without touching the running Xray
 // instance. Node sync uses it so a failed live update cannot leave the
 // database behind; the caller falls back to a restart in that case.
+// The caller must hold routingRuleMu.
 func (s *RoutingRuleService) ReplaceRulesToDB(rules []*model.RoutingRule) error {
 	if err := normalizeRules(rules); err != nil {
+		return err
+	}
+	if _, err := s.validateRules(rules); err != nil {
 		return err
 	}
 	return database.GetDB().Transaction(func(tx *gorm.DB) error {
@@ -304,6 +349,12 @@ func (s *RoutingRuleService) applyMergedRulesViaApi(rules []interface{}) (bool, 
 }
 
 func (s *RoutingRuleService) ReloadRoutingRules() (bool, error) {
+	routingRuleMu.Lock()
+	defer routingRuleMu.Unlock()
+	return s.reloadRoutingRulesLocked()
+}
+
+func (s *RoutingRuleService) reloadRoutingRulesLocked() (bool, error) {
 	rules, err := s.BuildDbRulesArray()
 	if err != nil {
 		return true, err

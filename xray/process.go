@@ -63,6 +63,7 @@ type process struct {
 	logWriter *LogWriter
 	exitErr   error
 	startTime time.Time
+	done      chan struct{}
 }
 
 func newProcess(config *Config) *process {
@@ -166,12 +167,15 @@ func (p *process) Start() (err error) {
 	cmd.Stdout = p.logWriter
 	cmd.Stderr = p.logWriter
 
+	done := make(chan struct{})
+	p.done = done
 	go func() {
 		err := cmd.Run()
 		if err != nil {
 			logger.Error("Failure in running xray-core: ", err)
 			p.exitErr = err
 		}
+		close(done)
 	}()
 
 	p.refreshVersion()
@@ -185,11 +189,37 @@ func (p *process) Stop() error {
 		return errors.New("xray is not running")
 	}
 
+	done := p.done
+	var err error
 	if runtime.GOOS == "windows" {
-		return p.cmd.Process.Kill()
+		err = p.cmd.Process.Kill()
 	} else {
-		return p.cmd.Process.Signal(syscall.SIGTERM)
+		err = p.cmd.Process.Signal(syscall.SIGTERM)
 	}
+	if err != nil {
+		return err
+	}
+	if done == nil {
+		return nil
+	}
+
+	// Wait for the process to actually exit and release its listeners.
+	// Restarting right after the signal races with the dying process and
+	// the new one fails to bind with "address already in use", which takes
+	// every inbound down until the next retry.
+	select {
+	case <-done:
+		return nil
+	case <-time.After(10 * time.Second):
+	}
+	logger.Warning("xray did not exit within 10s, killing it")
+	_ = p.cmd.Process.Kill()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		logger.Warning("xray still did not exit after kill")
+	}
+	return nil
 }
 
 func writeCrashReport(m []byte) error {

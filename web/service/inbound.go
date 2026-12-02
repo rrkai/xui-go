@@ -291,7 +291,7 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		if err1 == nil {
 			logger.Debug("New inbound added by api:", inbound.Tag)
 		} else {
-			logger.Debug("Unable to add inbound by api:", err1)
+			logger.Warning("Unable to add inbound by api, falling back to restart:", inbound.Tag, " ", err1)
 			needRestart = true
 		}
 		s.xrayApi.Close()
@@ -329,7 +329,7 @@ func (s *InboundService) DelInbound(id int) (bool, error) {
 		if err1 == nil {
 			logger.Debug("Inbound deleted by api:", tag)
 		} else {
-			logger.Debug("Unable to delete inbound by api:", err1)
+			logger.Warning("Unable to delete inbound by api, falling back to restart:", tag, " ", err1)
 			needRestart = true
 		}
 		s.xrayApi.Close()
@@ -457,7 +457,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 				if err2 == nil {
 					logger.Debug("Updated inbound added by api:", oldInbound.Tag)
 				} else {
-					logger.Debug("Unable to update inbound by api:", err2)
+					logger.Warning("Unable to update inbound by api, falling back to restart:", oldInbound.Tag, " ", err2)
 					needRestart = true
 				}
 			}

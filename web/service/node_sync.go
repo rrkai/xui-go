@@ -1587,6 +1587,8 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 			oldOutboundByTag[outbound.Tag] = outbound
 		}
 	}
+	routingRuleMu.Lock()
+	defer routingRuleMu.Unlock()
 	oldRules, err := s.routingRuleService.GetAllRules()
 	if err != nil {
 		return nil, err
@@ -1723,9 +1725,12 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 	}
 
 	needRestart := false
+	rulesStored := true
 	if err := s.routingRuleService.ReplaceRulesToDB(rules); err != nil {
+		// Rejected before anything changed: the stored and running rules stay as they were.
+		logger.Warning("node sync: routing rules rejected:", err)
 		result.Warnings = append(result.Warnings, fmt.Sprintf("路由规则同步失败: %v", err))
-		needRestart = true
+		rulesStored = false
 	} else {
 		result.RoutingRules = len(rules)
 	}
@@ -1814,6 +1819,9 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 			}
 		}
 		for _, rule := range oldRules {
+			if !rulesStored {
+				break
+			}
 			tag := rule.Tag
 			if tag == "" {
 				tag = fmt.Sprintf("rule-%d", rule.Id)
@@ -1826,6 +1834,9 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 			}
 		}
 		for _, rule := range rules {
+			if !rulesStored {
+				break
+			}
 			payload, err := rule.RuleJSON()
 			if err != nil {
 				needRestart = true
@@ -1833,7 +1844,7 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 				continue
 			}
 			if err := api.AddRule(payload, true); err != nil {
-				logger.Debug("node sync: add routing rule by api failed:", err)
+				logger.Warning("node sync: add routing rule by api failed, falling back to restart:", err)
 				needRestart = true
 				result.Warnings = append(result.Warnings, fmt.Sprintf("路由规则 %s 热加载失败: %v", rule.Tag, err))
 			}
