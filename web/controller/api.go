@@ -29,7 +29,7 @@ func NewAPIController(g *gin.RouterGroup, s *ServerController) *APIController {
 
 func (a *APIController) initRouter(g *gin.RouterGroup) {
 	api := g.Group("/xui/API")
-	api.Use(a.checkLogin)
+	api.Use(a.checkApiAuth)
 
 	a.inboundApi(api)
 	a.outboundApi(api)
@@ -133,6 +133,10 @@ func (a *APIController) inboundApi(api *gin.RouterGroup) {
 		{"POST", "/delDepletedClients/:id", a.inboundController.delDepletedClients},
 		{"POST", "/import", a.inboundController.importInbound},
 		{"POST", "/onlines", a.inboundController.onlines},
+		{"GET", "/getByTag/:tag", a.getInboundByTag},
+		{"GET", "/getByPort/:port", a.getInboundsByPort},
+		{"POST", "/delByTag/:tag", a.delInboundByTag},
+		{"POST", "/delByPort/:port", a.delInboundsByPort},
 	}
 
 	for _, route := range inboundRoutes {
@@ -161,6 +165,8 @@ func (a *APIController) outboundApi(api *gin.RouterGroup) {
 		{"POST", "/test", a.outboundController.test},
 		{"POST", "/speedTest", a.outboundController.speedTest},
 		{"POST", "/reverseTags", a.outboundController.getClientReverseTags},
+		{"GET", "/getByTag/:tag", a.getOutboundByTag},
+		{"POST", "/delByTag/:tag", a.delOutboundByTag},
 	}
 
 	for _, route := range outboundRoutes {
@@ -182,6 +188,10 @@ func (a *APIController) routingApi(api *gin.RouterGroup) {
 		{"GET", "/refs", a.routingRuleController.getRefs},
 		{"POST", "/save", a.routingRuleController.saveRules},
 		{"POST", "/replaceBalancerTag", a.routingRuleController.replaceBalancerTag},
+		{"GET", "/get/:tag", a.getRuleByTag},
+		{"POST", "/add", a.addRule},
+		{"POST", "/update/:tag", a.updateRule},
+		{"POST", "/del/:tag", a.delRule},
 	}
 
 	for _, route := range routingRoutes {

@@ -102,13 +102,116 @@ func (s *RoutingRuleService) SaveAllRules(rules []*model.RoutingRule) (bool, err
 	if err := normalizeRules(rules); err != nil {
 		return false, err
 	}
-	ruleJSONs, err := s.validateRules(rules)
-	if err != nil {
+	if _, err := s.validateRules(rules); err != nil {
 		return false, err
 	}
-
 	routingRuleMu.Lock()
 	defer routingRuleMu.Unlock()
+	return s.saveAllRulesLocked(rules)
+}
+
+func (s *RoutingRuleService) GetRuleByTag(tag string) (*model.RoutingRule, error) {
+	rule := &model.RoutingRule{}
+	if err := database.GetDB().Model(model.RoutingRule{}).Where("tag = ?", tag).First(rule).Error; err != nil {
+		if database.IsNotFound(err) {
+			return nil, common.NewError("routing rule not found:", tag)
+		}
+		return nil, err
+	}
+	return rule, nil
+}
+
+// AddRule inserts one rule at index (negative or past the end appends) and
+// hot-applies the whole list, keeping every other rule untouched.
+func (s *RoutingRuleService) AddRule(rule *model.RoutingRule, index int) (*model.RoutingRule, bool, error) {
+	return s.editRules(func(rules []*model.RoutingRule) ([]*model.RoutingRule, error) {
+		if index < 0 || index > len(rules) {
+			index = len(rules)
+		}
+		out := make([]*model.RoutingRule, 0, len(rules)+1)
+		out = append(out, rules[:index]...)
+		out = append(out, rule)
+		return append(out, rules[index:]...), nil
+	}, rule)
+}
+
+// UpdateRule replaces the rule content of tag in place; index >= 0 also moves it.
+func (s *RoutingRuleService) UpdateRule(tag string, rule *model.RoutingRule, index int) (*model.RoutingRule, bool, error) {
+	if rule.Tag == "" {
+		rule.Tag = tag
+	}
+	return s.editRules(func(rules []*model.RoutingRule) ([]*model.RoutingRule, error) {
+		pos := findRuleIndex(rules, tag)
+		if pos < 0 {
+			return nil, common.NewError("routing rule not found:", tag)
+		}
+		rules = append(rules[:pos], rules[pos+1:]...)
+		if index < 0 || index > len(rules) {
+			index = pos
+			if index > len(rules) {
+				index = len(rules)
+			}
+		}
+		out := make([]*model.RoutingRule, 0, len(rules)+1)
+		out = append(out, rules[:index]...)
+		out = append(out, rule)
+		return append(out, rules[index:]...), nil
+	}, rule)
+}
+
+func (s *RoutingRuleService) DelRule(tag string) (bool, error) {
+	_, needRestart, err := s.editRules(func(rules []*model.RoutingRule) ([]*model.RoutingRule, error) {
+		pos := findRuleIndex(rules, tag)
+		if pos < 0 {
+			return nil, common.NewError("routing rule not found:", tag)
+		}
+		return append(rules[:pos], rules[pos+1:]...), nil
+	}, nil)
+	return needRestart, err
+}
+
+// editRules runs read-modify-write under routingRuleMu so concurrent single
+// rule calls cannot overwrite each other.
+func (s *RoutingRuleService) editRules(edit func([]*model.RoutingRule) ([]*model.RoutingRule, error), result *model.RoutingRule) (*model.RoutingRule, bool, error) {
+	routingRuleMu.Lock()
+	defer routingRuleMu.Unlock()
+	current, err := s.GetAllRules()
+	if err != nil {
+		return nil, false, err
+	}
+	rules, err := edit(current)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := normalizeRules(rules); err != nil {
+		return nil, false, err
+	}
+	if _, err := s.validateRules(rules); err != nil {
+		return nil, false, err
+	}
+	needRestart, err := s.saveAllRulesLocked(rules)
+	return result, needRestart, err
+}
+
+func findRuleIndex(rules []*model.RoutingRule, tag string) int {
+	for i, r := range rules {
+		if r.Tag == tag {
+			return i
+		}
+	}
+	return -1
+}
+
+// saveAllRulesLocked expects normalized, validated rules and routingRuleMu held.
+func (s *RoutingRuleService) saveAllRulesLocked(rules []*model.RoutingRule) (bool, error) {
+	ruleJSONs := make([][]byte, 0, len(rules))
+	for _, r := range rules {
+		ruleJSON, err := r.RuleJSON()
+		if err != nil {
+			return false, err
+		}
+		ruleJSONs = append(ruleJSONs, ruleJSON)
+	}
 
 	type ruleSnapshot struct {
 		canonical string

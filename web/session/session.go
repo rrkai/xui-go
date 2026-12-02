@@ -11,10 +11,16 @@ import (
 
 const (
 	loginUser = "LOGIN_USER"
+	apiUser   = "API_TOKEN_USER"
 )
 
 func init() {
 	gob.Register(model.User{})
+}
+
+// SetApiUser marks a token-authenticated request; it is request scoped and never stored in the cookie.
+func SetApiUser(c *gin.Context, user *model.User) {
+	c.Set(apiUser, user)
 }
 
 func SetLoginUser(c *gin.Context, user *model.User) error {
@@ -24,6 +30,11 @@ func SetLoginUser(c *gin.Context, user *model.User) error {
 }
 
 func GetLoginUser(c *gin.Context) *model.User {
+	if v, ok := c.Get(apiUser); ok {
+		if user, ok := v.(*model.User); ok && user != nil {
+			return user
+		}
+	}
 	s := sessions.Default(c)
 	obj := s.Get(loginUser)
 	if obj == nil {

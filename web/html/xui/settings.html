@@ -521,6 +521,36 @@
                                     </template>
                                 </a-list>
                             </a-tab-pane>
+                            <a-tab-pane key="apiToken" tab='{{ i18n "pages.settings.apiTokenTab" }}'>
+                                <a-list item-layout="horizontal">
+                                    <a-list-item>
+                                        <a-row style="padding: 20px">
+                                            <a-col :lg="24" :xl="12">
+                                                <a-list-item-meta title='{{ i18n "pages.settings.apiEnable" }}'
+                                                    description='{{ i18n "pages.settings.apiEnableDesc" }}'></a-list-item-meta>
+                                            </a-col>
+                                            <a-col :lg="24" :xl="12">
+                                                <a-switch v-model="allSetting.apiEnable" @change="onApiEnableChange"></a-switch>
+                                            </a-col>
+                                        </a-row>
+                                    </a-list-item>
+                                    <a-list-item v-if="allSetting.apiEnable">
+                                        <a-row style="padding: 20px">
+                                            <a-col :lg="24" :xl="12">
+                                                <a-list-item-meta title='{{ i18n "pages.settings.apiToken" }}'
+                                                    description='{{ i18n "pages.settings.apiTokenDesc" }}'></a-list-item-meta>
+                                            </a-col>
+                                            <a-col :lg="24" :xl="12">
+                                                <a-input-group compact style="display: flex;">
+                                                    <a-input v-model.trim="allSetting.apiToken" style="flex: 1;"></a-input>
+                                                    <a-button icon="sync" @click="regenerateApiToken">{{ i18n "pages.settings.apiTokenGenerate" }}</a-button>
+                                                    <a-button icon="copy" @click="copyApiToken">{{ i18n "copy" }}</a-button>
+                                                </a-input-group>
+                                            </a-col>
+                                        </a-row>
+                                    </a-list-item>
+                                </a-list>
+                            </a-tab-pane>
                         </a-tabs>
                     </a-space>
                 </a-spin>
@@ -544,7 +574,7 @@
                 spinning: false,
                 activeTab: (() => {
                     const tab = new URLSearchParams(window.location.search).get('tab');
-                    return ['1', '3', '4', '5', 'autoBackup'].includes(tab) ? tab : '1';
+                    return ['1', '3', '4', '5', 'autoBackup', 'apiToken'].includes(tab) ? tab : '1';
                 })(),
                 oldAllSetting: new AllSetting(),
                 allSetting: new AllSetting(),
@@ -685,6 +715,35 @@
                         const url = buildURL({ host, port, isTLS, base, path: "xui/settings" });
                         window.location.replace(url);
                     }
+                },
+                newApiToken() {
+                    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+                    const buf = new Uint32Array(13);
+                    window.crypto.getRandomValues(buf);
+                    return Array.from(buf, n => chars[n % chars.length]).join('');
+                },
+                onApiEnableChange(checked) {
+                    if (checked && !this.allSetting.apiToken) {
+                        this.allSetting.apiToken = this.newApiToken();
+                    }
+                },
+                regenerateApiToken() {
+                    this.allSetting.apiToken = this.newApiToken();
+                },
+                async copyApiToken() {
+                    const token = this.allSetting.apiToken || '';
+                    if (!token) return;
+                    try {
+                        await navigator.clipboard.writeText(token);
+                    } catch (e) {
+                        const ta = document.createElement('textarea');
+                        ta.value = token;
+                        document.body.appendChild(ta);
+                        ta.select();
+                        document.execCommand('copy');
+                        document.body.removeChild(ta);
+                    }
+                    this.$message.success('{{ i18n "copied" }}');
                 },
                 addNoise() {
                     const newNoise = { type: "rand", packet: "10-20", delay: "10-16" };

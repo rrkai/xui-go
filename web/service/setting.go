@@ -96,6 +96,8 @@ var defaultValueMap = map[string]string{
 	"backupS3SecretKey":  "",
 	"backupS3Prefix":     "",
 	"backupLastRun":      "",
+	"apiEnable":          "false",
+	"apiToken":           "",
 }
 
 func init() {
@@ -908,6 +910,15 @@ func (s *SettingService) GetWarp() (string, error) {
 
 func (s *SettingService) SetWarp(data string) error {
 	return s.setString("warp", data)
+}
+
+// GetApiToken returns the API token only when token access is enabled.
+func (s *SettingService) GetApiToken() (string, error) {
+	enabled, err := s.getBool("apiEnable")
+	if err != nil || !enabled {
+		return "", err
+	}
+	return s.getString("apiToken")
 }
 
 func (s *SettingService) UpdateAllSetting(allSetting *entity.AllSetting) error {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/alireza0/x-ui/util/common"
 	"github.com/alireza0/x-ui/util/cronspec"
+	"github.com/alireza0/x-ui/util/random"
 )
 
 type Msg struct {
@@ -75,7 +76,11 @@ type AllSetting struct {
 	BackupS3AccessKey  string `json:"backupS3AccessKey" form:"backupS3AccessKey"`
 	BackupS3SecretKey  string `json:"backupS3SecretKey" form:"backupS3SecretKey"`
 	BackupS3Prefix     string `json:"backupS3Prefix" form:"backupS3Prefix"`
+	ApiEnable          bool   `json:"apiEnable" form:"apiEnable"`
+	ApiToken           string `json:"apiToken" form:"apiToken"`
 }
+
+const apiTokenLength = 13
 
 func (s *AllSetting) CheckValid() error {
 	if s.WebListen != "" {
@@ -228,6 +233,21 @@ func (s *AllSetting) CheckValid() error {
 		return common.NewError("at least one backup type is required")
 	}
 	s.BackupType = strings.Join(backupTypes, ",")
+
+	s.ApiToken = strings.TrimSpace(s.ApiToken)
+	if s.ApiEnable && s.ApiToken == "" {
+		s.ApiToken = random.Seq(apiTokenLength)
+	}
+	if s.ApiToken != "" {
+		if len(s.ApiToken) < 8 || len(s.ApiToken) > 128 {
+			return common.NewError("API token length must be between 8 and 128")
+		}
+		for _, ch := range s.ApiToken {
+			if ch <= ' ' || ch > '~' {
+				return common.NewError("API token may only contain visible ASCII characters")
+			}
+		}
+	}
 
 	if _, err := cronspec.Parse(s.TgRunTime); err != nil {
 		return err

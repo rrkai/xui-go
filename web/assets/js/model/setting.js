@@ -57,6 +57,8 @@ class AllSetting {
         this.backupS3AccessKey = "";
         this.backupS3SecretKey = "";
         this.backupS3Prefix = "";
+        this.apiEnable = false;
+        this.apiToken = "";
 
         this.timeLocation = "Asia/Hong_Kong";
 
