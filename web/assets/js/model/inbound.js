@@ -507,8 +507,8 @@ class XhttpExtraSettings extends XrayCommonClass {
         xPaddingPlacement = '',
         xPaddingMethod = '',
         uplinkHTTPMethod = '',
-        sessionPlacement = '',
-        sessionKey = '',
+        sessionIDPlacement = '',
+        sessionIDKey = '',
         seqPlacement = '',
         seqKey = '',
         uplinkDataPlacement = '',
@@ -533,8 +533,8 @@ class XhttpExtraSettings extends XrayCommonClass {
         this.xPaddingPlacement = xPaddingPlacement;
         this.xPaddingMethod = xPaddingMethod;
         this.uplinkHTTPMethod = uplinkHTTPMethod;
-        this.sessionPlacement = sessionPlacement;
-        this.sessionKey = sessionKey;
+        this.sessionIDPlacement = sessionIDPlacement;
+        this.sessionIDKey = sessionIDKey;
         this.seqPlacement = seqPlacement;
         this.seqKey = seqKey;
         this.uplinkDataPlacement = uplinkDataPlacement;
@@ -599,7 +599,7 @@ class XhttpExtraSettings extends XrayCommonClass {
             'scMaxBufferedPosts', 'scStreamUpServerSecs', 'noSSEHeader', 'serverMaxHeaderBytes',
             'xPaddingBytes', 'xPaddingObfsMode', 'xPaddingKey', 'xPaddingHeader',
             'xPaddingPlacement', 'xPaddingMethod',
-            'uplinkHTTPMethod', 'sessionPlacement', 'sessionKey',
+            'uplinkHTTPMethod', 'sessionIDPlacement', 'sessionIDKey',
             'seqPlacement', 'seqKey',
             'uplinkDataPlacement', 'uplinkDataKey', 'uplinkChunkSize',
             'noGRPCHeader', 'scMaxEachPostBytes', 'scMinPostsIntervalMs',
@@ -623,8 +623,8 @@ class XhttpExtraSettings extends XrayCommonClass {
             xPaddingPlacement: json.xPaddingPlacement,
             xPaddingMethod: json.xPaddingMethod,
             uplinkHTTPMethod: json.uplinkHTTPMethod,
-            sessionPlacement: json.sessionPlacement,
-            sessionKey: json.sessionKey,
+            sessionIDPlacement: json.sessionIDPlacement,
+            sessionIDKey: json.sessionIDKey,
             seqPlacement: json.seqPlacement,
             seqKey: json.seqKey,
             uplinkDataPlacement: json.uplinkDataPlacement,
@@ -661,8 +661,8 @@ class XhttpExtraSettings extends XrayCommonClass {
             xPaddingPlacement: XrayCommonClass.shrinkObject(this.xPaddingPlacement),
             xPaddingMethod: XrayCommonClass.shrinkObject(this.xPaddingMethod),
             uplinkHTTPMethod: XrayCommonClass.shrinkObject(this.uplinkHTTPMethod),
-            sessionPlacement: XrayCommonClass.shrinkObject(this.sessionPlacement),
-            sessionKey: XrayCommonClass.shrinkObject(this.sessionKey),
+            sessionIDPlacement: XrayCommonClass.shrinkObject(this.sessionIDPlacement),
+            sessionIDKey: XrayCommonClass.shrinkObject(this.sessionIDKey),
             seqPlacement: XrayCommonClass.shrinkObject(this.seqPlacement),
             seqKey: XrayCommonClass.shrinkObject(this.seqKey),
             uplinkDataPlacement: XrayCommonClass.shrinkObject(this.uplinkDataPlacement),
@@ -729,8 +729,18 @@ class xHTTPStreamSettings extends XrayCommonClass {
             path: XrayCommonClass.shrinkObject(this.path),
             host: XrayCommonClass.shrinkObject(this.host),
             mode: this.mode,
-            extra: this.extra ? this.extra.toJson() : undefined,
+            extra: this.extra ? this.extraJson() : undefined,
         };
+    }
+
+    // Xray-core refuses a header or cookie uplinkDataPlacement outside
+    // packet-up mode, so a value left over from that mode is not written.
+    extraJson() {
+        const extra = this.extra.toJson();
+        if (this.mode !== 'packet-up' && ['header', 'cookie'].includes(extra.uplinkDataPlacement)) {
+            delete extra.uplinkDataPlacement;
+        }
+        return extra;
     }
 }
 
@@ -1122,7 +1132,7 @@ class RealityStreamSettings extends XrayCommonClass {
             minClientVer: XrayCommonClass.shrinkObject(this.minClient),
             maxClientVer: XrayCommonClass.shrinkObject(this.maxClient),
             maxTimeDiff: XrayCommonClass.shrinkObject(this.maxTimediff),
-            shortIds: this.shortIds.split(","),
+            shortIds: this.shortIds.split(",").map(id => id.trim()),
             mldsa65Seed: XrayCommonClass.shrinkObject(this.mldsa65Seed),
             settings: this.settings,
             limitFallbackUpload: this.limitFallbackUpload && !this.limitFallbackUpload.isEmpty() ? this.limitFallbackUpload.toJson() : undefined,
@@ -1441,14 +1451,22 @@ class QuicParams extends XrayCommonClass {
 
     static getMbpsStr(v) {
         if (typeof v === 'string') return v;
-        if (typeof v === 'number' && v >= 0) return v.toFixed(0) + ' mbps';
+        if (typeof v === 'number' && v >= 0) return v + ' mbps';
         return '';
     }
 
-    static getMbpsInt(v) {
-        if (typeof v === 'string') return parseInt(v.replace(' mbps', ''), 10);
+    // A bandwidth in Mbps from the core's form, such as "1 gbps": its units
+    // count 1024 to the next, and a bare number is in bits, or in Mbps where
+    // a share link gives it.
+    static getMbpsInt(v, bareUnit = 'bps') {
         if (typeof v === 'number') return v;
-        return 0;
+        if (typeof v !== 'string' || v.trim() === '') return 0;
+        const match = v.trim().toLowerCase().match(/^([\d.]+)\s*([a-z]*)$/);
+        if (!match) return 0;
+        const powers = { b: -2, bps: -2, k: -1, kb: -1, kbps: -1, m: 0, mb: 0, mbps: 0, g: 1, gb: 1, gbps: 1, t: 2, tb: 2, tbps: 2 };
+        const power = powers[match[2] || bareUnit];
+        if (power === undefined) return 0;
+        return Number((parseFloat(match[1]) * Math.pow(1024, power)).toPrecision(6));
     }
 
     static fromJson(json = {}) {
@@ -2161,7 +2179,7 @@ class Inbound extends XrayCommonClass {
                 params.set("sni", this.stream.reality.serverNames.split(",")[0]);
             }
             if (this.stream.reality.shortIds.length > 0) {
-                params.set("sid", this.stream.reality.shortIds.split(",")[0]);
+                params.set("sid", this.stream.reality.shortIds.split(",")[0].trim());
             }
             if (!ObjectUtil.isEmpty(this.stream.reality.settings.spiderX)) {
                 params.set("spx", this.stream.reality.settings.spiderX);
@@ -2396,7 +2414,7 @@ class Inbound extends XrayCommonClass {
                 params.set("sni", this.stream.reality.serverNames.split(",")[0]);
             }
             if (this.stream.reality.shortIds.length > 0) {
-                params.set("sid", this.stream.reality.shortIds.split(",")[0]);
+                params.set("sid", this.stream.reality.shortIds.split(",")[0].trim());
             }
             if (!ObjectUtil.isEmpty(this.stream.reality.settings.spiderX)) {
                 params.set("spx", this.stream.reality.settings.spiderX);
@@ -2615,11 +2633,17 @@ class Inbound extends XrayCommonClass {
         if (this.canEnableStream() || this.stream?.sockopt) {
             streamSettings = this.stream.toJson();
         }
+        const settings = this.settings instanceof XrayCommonClass ? this.settings.toJson() : this.settings;
+        // Vision needs TLS or REALITY over raw TCP; a flow left from before the
+        // security or the transport changed is not kept
+        if (this.protocol === Protocols.VLESS && !this.canEnableTlsFlow() && Array.isArray(settings?.clients)) {
+            settings.clients.forEach(client => { if (client) client.flow = ''; });
+        }
         return {
             port: this.port,
             listen: this.listen,
             protocol: this.protocol,
-            settings: this.settings instanceof XrayCommonClass ? this.settings.toJson() : this.settings,
+            settings: settings,
             streamSettings: streamSettings,
             tag: this.tag,
             sniffing: this.sniffing.toJson(),

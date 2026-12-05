@@ -791,11 +791,16 @@
                         balancerModal.loading();
                         newTemplateSettings = this.templateSettings;
 
+                        // the form edits tag, selector, fallback and strategy type;
+                        // the rest, such as strategy settings, is kept
+                        const oldBalancer = newTemplateSettings.routing.balancers[index] || {};
                         let tmpBalancer = {
+                            ...oldBalancer,
                             'tag': balancer.tag,
                             'selector': balancer.selector,
                             'fallbackTag': balancer.fallbackTag
                         };
+                        delete tmpBalancer.strategy;
 
                         // Remove old tag
                         if (newTemplateSettings.observatory){
@@ -806,7 +811,9 @@
                         }
 
                         if (balancer.strategy && balancer.strategy != 'random') {
+                            const sameType = oldBalancer.strategy?.type === balancer.strategy;
                             tmpBalancer.strategy = {
+                                ...(sameType ? oldBalancer.strategy : {}),
                                 'type': balancer.strategy
                             };
                         }
@@ -826,36 +833,30 @@
             updateObservatorySelectors(){
                 newTemplateSettings = this.templateSettings;
                 const leastPings = this.balancersData.filter((b) => b.strategy == 'leastPing');
-                const leastLoads = this.balancersData.filter((b) =>
+                const others = this.balancersData.filter((b) =>
                     b.strategy === 'leastLoad' ||
                     b.strategy === 'roundRobin' ||
                     b.strategy === 'random'
                 );
-                if (leastPings.length>0){
-                    if (!newTemplateSettings.observatory)
-                        newTemplateSettings.observatory = this.defaultObservatory;
-                    newTemplateSettings.observatory.subjectSelector = [];
-                    leastPings.forEach((b) => {
-                        b.selector.forEach((s) => {
-                            if (!newTemplateSettings.observatory.subjectSelector.includes(s))
-                                newTemplateSettings.observatory.subjectSelector.push(s);
-                        });
-                    });
-                } else {
-                    delete newTemplateSettings.observatory
-                }
-                if (leastLoads.length>0){
+                const selectorsOf = (balancers) => [...new Set(balancers.flatMap((b) => b.selector))];
+                const copy = (value) => JSON.parse(JSON.stringify(value));
+                // The core gives every balancer the first observatory it builds, the
+                // plain one, so with both the burst one's subjects went unseen. The
+                // burst observatory serves leastPing as well and is used alone as
+                // soon as any other strategy needs one.
+                if (others.length > 0) {
+                    delete newTemplateSettings.observatory;
                     if (!newTemplateSettings.burstObservatory)
-                        newTemplateSettings.burstObservatory = this.defaultBurstObservatory;
-                    newTemplateSettings.burstObservatory.subjectSelector = [];
-                    leastLoads.forEach((b) => {
-                        b.selector.forEach((s) => {
-                            if (!newTemplateSettings.burstObservatory.subjectSelector.includes(s))
-                                newTemplateSettings.burstObservatory.subjectSelector.push(s);
-                        });
-                    });
+                        newTemplateSettings.burstObservatory = copy(this.defaultBurstObservatory);
+                    newTemplateSettings.burstObservatory.subjectSelector = selectorsOf([...leastPings, ...others]);
+                } else if (leastPings.length > 0) {
+                    delete newTemplateSettings.burstObservatory;
+                    if (!newTemplateSettings.observatory)
+                        newTemplateSettings.observatory = copy(this.defaultObservatory);
+                    newTemplateSettings.observatory.subjectSelector = selectorsOf(leastPings);
                 } else {
-                    delete newTemplateSettings.burstObservatory
+                    delete newTemplateSettings.observatory;
+                    delete newTemplateSettings.burstObservatory;
                 }
                 this.templateSettings = newTemplateSettings;
                 this.changeObsCode();
@@ -1167,10 +1168,17 @@
                     if (!freedomOutbound) return;
                     const settings = freedomOutbound.settings || {};
                     settings.domainStrategy = newValue;
+                    // the whole outbound: sending only the settings dropped its
+                    // stream settings, mux and send-through
                     const data = {
                         protocol: freedomOutbound.protocol,
                         tag: freedomOutbound.tag,
                         settings: JSON.stringify(settings, null, 2),
+                        streamSettings: freedomOutbound.streamSettings || "",
+                        proxySettings: freedomOutbound.proxySettings || "",
+                        mux: freedomOutbound.mux || "",
+                        sendThrough: freedomOutbound.sendThrough || "",
+                        targetStrategy: freedomOutbound.targetStrategy || "",
                     };
                     HttpUtil.post(`/xui/outbound/update/${freedomOutbound.id}`, data).then(() => this.getXraySetting());
                 }
@@ -1194,7 +1202,14 @@
                 set: function (newValue) {
                     newTemplateSettings = this.templateSettings;
                     if (newValue) {
-                        newTemplateSettings.dns = this.settingsData.familyProtectDNS;
+                        // The rest of the DNS settings stays. Servers for given domains
+                        // stay too; plain ones go, as they would answer around the filter.
+                        const family = this.settingsData.familyProtectDNS;
+                        const dns = newTemplateSettings.dns ? { ...newTemplateSettings.dns } : { queryStrategy: family.queryStrategy };
+                        const forDomains = (dns.servers || []).filter(server =>
+                            typeof server === 'object' && Array.isArray(server.domains) && server.domains.length > 0);
+                        dns.servers = [...family.servers, ...forDomains];
+                        newTemplateSettings.dns = dns;
                     } else {
                         newTemplateSettings.dns.servers = newTemplateSettings.dns?.servers?.filter(data => !this.settingsData.familyProtectDNS.servers.includes(data))
                     }

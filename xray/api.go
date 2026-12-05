@@ -190,12 +190,17 @@ func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]in
 	switch Protocol {
 	case "vmess":
 		account = serial.ToTypedMessage(&vmess.Account{
-			Id: user["id"].(string),
+			Id: userString(user, "id"),
 		})
 	case "vless":
+		flow := userString(user, "flow")
+		// as in the config: the core knows only vision, udp443 is the panel's
+		if flow == "xtls-rprx-vision-udp443" {
+			flow = "xtls-rprx-vision"
+		}
 		vlessAccount := &vless.Account{
-			Id:   user["id"].(string),
-			Flow: user["flow"].(string),
+			Id:   userString(user, "id"),
+			Flow: flow,
 		}
 		// Add testseed if provided
 		if testseedVal, ok := user["testseed"]; ok {
@@ -219,19 +224,32 @@ func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]in
 				vlessAccount.Testpre = testpre
 			}
 		}
-		if reverse, ok := user["reverse"].(map[string]interface{}); ok {
-			vlessAccount.Reverse = &vless.Reverse{
-				Tag: reverse["tag"].(string),
+		if reverse, ok := user["reverse"]; ok && reverse != nil {
+			// built as the config builds it, sniffing included
+			raw, err := json.Marshal(reverse)
+			if err != nil {
+				return err
+			}
+			config := new(conf.VLessReverseConfig)
+			if err := json.Unmarshal(raw, config); err != nil {
+				return err
+			}
+			if config.Tag != "" {
+				built, err := config.Build()
+				if err != nil {
+					return err
+				}
+				vlessAccount.Reverse = built
 			}
 		}
 		account = serial.ToTypedMessage(vlessAccount)
 	case "trojan":
 		account = serial.ToTypedMessage(&trojan.Account{
-			Password: user["password"].(string),
+			Password: userString(user, "password"),
 		})
 	case "shadowsocks":
 		var ssCipherType shadowsocks.CipherType
-		switch user["cipher"].(string) {
+		switch userString(user, "cipher") {
 		case "aes-128-gcm":
 			ssCipherType = shadowsocks.CipherType_AES_128_GCM
 		case "aes-256-gcm":
@@ -246,17 +264,17 @@ func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]in
 
 		if ssCipherType != shadowsocks.CipherType_NONE {
 			account = serial.ToTypedMessage(&shadowsocks.Account{
-				Password:   user["password"].(string),
+				Password:   userString(user, "password"),
 				CipherType: ssCipherType,
 			})
 		} else {
 			account = serial.ToTypedMessage(&shadowsocks_2022.Account{
-				Key: user["password"].(string),
+				Key: userString(user, "password"),
 			})
 		}
 	case "hysteria":
 		account = serial.ToTypedMessage(&hysteriaAccount.Account{
-			Auth: user["auth"].(string),
+			Auth: userString(user, "auth"),
 		})
 	default:
 		return nil
@@ -268,12 +286,19 @@ func (x *XrayAPI) AddUser(Protocol string, inboundTag string, user map[string]in
 		Tag: inboundTag,
 		Operation: serial.ToTypedMessage(&command.AddUserOperation{
 			User: &protocol.User{
-				Email:   user["email"].(string),
+				Email:   userString(user, "email"),
 				Account: account,
 			},
 		}),
 	})
 	return err
+}
+
+// userString reads a string from a user map, or "" when it is missing: the
+// maps come from stored settings, where any key may be absent.
+func userString(user map[string]interface{}, key string) string {
+	value, _ := user[key].(string)
+	return value
 }
 
 func (x *XrayAPI) RemoveUser(inboundTag string, email string) error {
@@ -307,6 +332,9 @@ func (x *XrayAPI) GetUserOnlineIpList(email string) (map[string]int64, error) {
 type OnlineUserInfo struct {
 	Email string           `json:"email"`
 	IPs   map[string]int64 `json:"ips"`
+	// Active reports downlink since the traffic job last reset the core's
+	// counters: a zero says nothing about a user just after a reset.
+	Active bool `json:"-"`
 }
 
 func userStatToOnlineUserInfo(user *statsService.UserStat) OnlineUserInfo {
@@ -319,6 +347,7 @@ func userStatToOnlineUserInfo(user *statsService.UserStat) OnlineUserInfo {
 			info.IPs[entry.GetIp()] = entry.GetLastSeen()
 		}
 	}
+	info.Active = user.GetTraffic().GetDownlink() > 0
 	return info
 }
 
@@ -340,7 +369,7 @@ func (x *XrayAPI) GetUsersOnlineInfo() ([]OnlineUserInfo, error) {
 
 	result := make([]OnlineUserInfo, 0)
 	for _, user := range resp.GetUsers() {
-		if user.GetEmail() == "" || user.GetTraffic() == nil || user.GetTraffic().GetDownlink() == 0 {
+		if user.GetEmail() == "" || user.GetTraffic() == nil {
 			continue
 		}
 		result = append(result, userStatToOnlineUserInfo(user))

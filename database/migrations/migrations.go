@@ -17,6 +17,7 @@ const (
 	VersionPeerSyncLogs    = 11
 	VersionInboundSpeed    = 12
 	VersionSyncLineNodes   = 13
+	VersionXHTTPStream     = 14
 )
 
 type migration struct {
@@ -37,6 +38,7 @@ var registry = []migration{
 	{VersionPeerSyncLogs, migrateV011PeerSyncLogs},
 	{VersionInboundSpeed, migrateV012InboundSpeed},
 	{VersionSyncLineNodes, migrateV013SyncLineNodes},
+	{VersionXHTTPStream, migrateV014XHTTPStream},
 }
 
 func Run(db *gorm.DB) error {

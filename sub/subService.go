@@ -179,7 +179,12 @@ func (s *SubService) genVmessLink(inbound *model.Inbound, email string) string {
 	case "tcp":
 		tcp, _ := stream["tcpSettings"].(map[string]interface{})
 		header, _ := tcp["header"].(map[string]interface{})
+		// a raw inbound saved without a header has none; an empty "type"
+		// makes the client's core refuse the whole config
 		typeStr, _ := header["type"].(string)
+		if typeStr == "" {
+			typeStr = "none"
+		}
 		obj["type"] = typeStr
 		if typeStr == "http" {
 			request := jsonMap(header, "request")
@@ -916,7 +921,7 @@ func (s *SubService) genShadowsocksLink(inbound *model.Inbound, email string) st
 	}
 
 	encPart := fmt.Sprintf("%s:%s", method, clients[clientIndex].Password)
-	if method[0] == '2' {
+	if strings.HasPrefix(method, "2") {
 		encPart = fmt.Sprintf("%s:%s:%s", method, inboundPassword, clients[clientIndex].Password)
 	}
 

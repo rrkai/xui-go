@@ -28,7 +28,7 @@ func NewTLSConfig(cert tls.Certificate, domain string) *tls.Config {
 	crt := cert
 	return &tls.Config{
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if !strings.EqualFold(hello.ServerName, domain) {
+			if !serverNameAllowed(hello.ServerName, domain) {
 				return nil, common.NewErrorf("tls: unrecognized server name %q", hello.ServerName)
 			}
 			return &crt, nil

@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"runtime"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/alireza0/x-ui/database/model"
 	"github.com/alireza0/x-ui/logger"
@@ -151,6 +153,64 @@ func prepareInboundClients(inbound *model.Inbound) error {
 	return nil
 }
 
+// coreInbound builds the inbound as GetXrayConfig hands it to the core, with
+// disabled and exhausted clients filtered out and panel-only stream fields
+// stripped. Saving an inbound runs the same build before the core would.
+func coreInbound(inbound *model.Inbound) (*xray.InboundConfig, error) {
+	if err := prepareInboundClients(inbound); err != nil {
+		return nil, err
+	}
+
+	if len(inbound.StreamSettings) > 0 {
+		// Unmarshal stream JSON
+		var stream map[string]interface{}
+		json.Unmarshal([]byte(inbound.StreamSettings), &stream)
+
+		// Remove the "settings" field under "tlsSettings" and "realitySettings"
+		tlsSettings, ok1 := stream["tlsSettings"].(map[string]interface{})
+		realitySettings, ok2 := stream["realitySettings"].(map[string]interface{})
+		if ok1 || ok2 {
+			if ok1 {
+				delete(tlsSettings, "settings")
+			} else if ok2 {
+				delete(realitySettings, "settings")
+			}
+		}
+
+		delete(stream, "externalProxy")
+
+		newStream, err := json.MarshalIndent(stream, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		inbound.StreamSettings = string(newStream)
+	}
+
+	return inbound.GenXrayInboundConfig(), nil
+}
+
+// ssServesServerKeyAlone reports whether a Shadowsocks inbound without users
+// would accept anyone holding its server key: the multi-user Shadowsocks 2022
+// methods fall back to a single-user server on that key. The legacy methods
+// just serve nobody, and 2022-blake3-chacha20-poly1305, which has no
+// multi-user mode, is meant to run on the key.
+func ssServesServerKeyAlone(inbound *model.Inbound) bool {
+	if inbound.Protocol != model.Shadowsocks {
+		return false
+	}
+	var settings map[string]interface{}
+	if json.Unmarshal([]byte(inbound.Settings), &settings) != nil {
+		return false
+	}
+	method, _ := settings["method"].(string)
+	method = strings.ToLower(method)
+	if !strings.HasPrefix(method, "2022-") || method == "2022-blake3-chacha20-poly1305" {
+		return false
+	}
+	clients, _ := settings["clients"].([]interface{})
+	return len(clients) == 0
+}
+
 func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	templateConfig, err := s.settingService.GetXrayConfigTemplate()
 	if err != nil {
@@ -178,36 +238,17 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		if !inbound.Enable {
 			continue
 		}
-		if err := prepareInboundClients(inbound); err != nil {
+		inboundConfig, err := coreInbound(inbound)
+		if err != nil {
 			return nil, err
 		}
-
-		if len(inbound.StreamSettings) > 0 {
-			// Unmarshal stream JSON
-			var stream map[string]interface{}
-			json.Unmarshal([]byte(inbound.StreamSettings), &stream)
-
-			// Remove the "settings" field under "tlsSettings" and "realitySettings"
-			tlsSettings, ok1 := stream["tlsSettings"].(map[string]interface{})
-			realitySettings, ok2 := stream["realitySettings"].(map[string]interface{})
-			if ok1 || ok2 {
-				if ok1 {
-					delete(tlsSettings, "settings")
-				} else if ok2 {
-					delete(realitySettings, "settings")
-				}
-			}
-
-			delete(stream, "externalProxy")
-
-			newStream, err := json.MarshalIndent(stream, "", "  ")
-			if err != nil {
-				return nil, err
-			}
-			inbound.StreamSettings = string(newStream)
+		// Shadowsocks 2022 with no users serves the server key alone, which
+		// every user's link contains, so it is left out until one is enabled
+		// again (adding that user through the API fails and restarts Xray).
+		if ssServesServerKeyAlone(inbound) {
+			logger.Info("inbound ", inbound.Tag, " left out: no enabled Shadowsocks 2022 user")
+			continue
 		}
-
-		inboundConfig := inbound.GenXrayInboundConfig()
 		xrayConfig.InboundConfigs = append(xrayConfig.InboundConfigs, *inboundConfig)
 	}
 
@@ -272,7 +313,7 @@ func (s *XrayService) RefreshOnlineUsersCache() error {
 	if err != nil {
 		return err
 	}
-	SetOnlineUsersCache(users)
+	SetOnlineUsersCache(filterActiveOnlineUsers(users, time.Now()))
 	return nil
 }
 

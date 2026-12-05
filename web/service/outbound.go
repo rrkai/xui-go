@@ -58,6 +58,9 @@ func (s *OutboundService) AddOutbound(outbound *model.Outbound) (*model.Outbound
 	if exist {
 		return outbound, false, common.NewError("Tag already exists:", outbound.Tag)
 	}
+	if err = xray.CheckOutboundForCore(outbound.GenXrayOutboundConfig()); err != nil {
+		return outbound, false, err
+	}
 
 	db := database.GetDB()
 	var count int64
@@ -143,6 +146,9 @@ func (s *OutboundService) UpdateOutbound(outbound *model.Outbound) (*model.Outbo
 	}
 	if exist {
 		return outbound, false, common.NewError("Tag already exists:", outbound.Tag)
+	}
+	if err = xray.CheckOutboundForCore(outbound.GenXrayOutboundConfig()); err != nil {
+		return outbound, false, err
 	}
 
 	oldOutbound, err := s.GetOutbound(outbound.Id)
@@ -281,6 +287,12 @@ func (s *OutboundService) GetOutboundSummariesJSON() (string, error) {
 			"tag":      o.Tag,
 			"protocol": o.Protocol,
 			"settings": settings,
+			// editing one field must not drop the rest of the outbound
+			"streamSettings": o.StreamSettings,
+			"proxySettings":  o.ProxySettings,
+			"mux":            o.Mux,
+			"sendThrough":    o.SendThrough,
+			"targetStrategy": o.TargetStrategy,
 		})
 	}
 	result, _ := json.Marshal(summaries)

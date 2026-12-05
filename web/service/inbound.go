@@ -231,6 +231,9 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 	if err = xray.CheckShadowsocks2022Keys(string(inbound.Protocol), inbound.Settings); err != nil {
 		return inbound, false, err
 	}
+	if err = checkInboundForCore(inbound); err != nil {
+		return inbound, false, err
+	}
 
 	clients, err := s.GetClients(inbound)
 	if err != nil {
@@ -374,6 +377,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return inbound, false, err
 	}
 	if err := validateInboundSpeed(inbound); err != nil {
+		return inbound, false, err
+	}
+	if err = checkInboundForCore(inbound); err != nil {
 		return inbound, false, err
 	}
 
@@ -616,18 +622,7 @@ func (s *InboundService) AddInboundClient(data *model.Inbound) (bool, error) {
 	for _, client := range clients {
 		if len(client.Email) > 0 {
 			if client.Enable {
-				cipher := ""
-				if oldInbound.Protocol == "shadowsocks" {
-					cipher = oldSettings["method"].(string)
-				}
-				err1 := s.xrayApi.AddUser(string(oldInbound.Protocol), oldInbound.Tag, map[string]interface{}{
-					"email":    client.Email,
-					"id":       client.ID,
-					"auth":     client.Auth,
-					"flow":     client.Flow,
-					"password": client.Password,
-					"cipher":   cipher,
-				})
+				err1 := s.xrayApi.AddUser(string(oldInbound.Protocol), oldInbound.Tag, xrayUserPayload(oldSettings, &client))
 				if err1 == nil {
 					logger.Debug("Client added by api:", client.Email)
 				} else {
@@ -1211,7 +1206,7 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB) (bool, int64, error) {
 							}{
 								protocol: string(inbounds[inbound_index].Protocol),
 								tag:      inbounds[inbound_index].Tag,
-								client:   c,
+								client:   xrayUserPayload(settings, clientOf(c)),
 							})
 					}
 					clients[client_index] = interface{}(c)
@@ -1694,4 +1689,52 @@ func (s *InboundService) GetClientReverseTags() (string, error) {
 	}
 	result, _ := json.Marshal(rawTags)
 	return string(result), nil
+}
+
+// xrayUserPayload builds the user map AddUser sends to the running core, as
+// the config builds it: the core knows only the vision flow, and the reverse
+// proxy carries its sniffing.
+func xrayUserPayload(settings map[string]interface{}, client *model.Client) map[string]interface{} {
+	cipher, _ := settings["method"].(string)
+	flow := client.Flow
+	if flow == "xtls-rprx-vision-udp443" {
+		flow = "xtls-rprx-vision"
+	}
+	payload := map[string]interface{}{
+		"email":    client.Email,
+		"id":       client.ID,
+		"auth":     client.Auth,
+		"flow":     flow,
+		"password": client.Password,
+		"cipher":   cipher,
+	}
+	if client.Reverse != nil && client.Reverse.Tag != "" {
+		reverse := map[string]interface{}{"tag": client.Reverse.Tag}
+		if len(client.Reverse.Sniffing) > 0 {
+			reverse["sniffing"] = client.Reverse.Sniffing
+		}
+		payload["reverse"] = reverse
+	}
+	return payload
+}
+
+// clientOf reads a client as stored in an inbound's settings.
+func clientOf(raw map[string]interface{}) *model.Client {
+	client := &model.Client{}
+	if data, err := json.Marshal(raw); err == nil {
+		json.Unmarshal(data, client)
+	}
+	return client
+}
+
+// checkInboundForCore builds the inbound with Xray-core's own config code, as
+// GetXrayConfig sends it, so that one the core refuses is not saved: it would
+// keep all of Xray from starting.
+func checkInboundForCore(inbound *model.Inbound) error {
+	probe := *inbound
+	config, err := coreInbound(&probe)
+	if err != nil {
+		return err
+	}
+	return xray.CheckInboundForCore(config)
 }

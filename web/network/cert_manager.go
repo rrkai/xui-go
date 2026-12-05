@@ -3,6 +3,7 @@ package network
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -191,8 +192,19 @@ func (m *CertManager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certifica
 	if cert == nil {
 		return nil, common.NewError("no panel certificate configured")
 	}
-	if domain != "" && !strings.EqualFold(hello.ServerName, domain) {
+	if domain != "" && !serverNameAllowed(hello.ServerName, domain) {
 		return nil, common.NewErrorf("tls: unrecognized server name %q", hello.ServerName)
 	}
 	return cert, nil
+}
+
+// serverNameAllowed matches a ClientHello's SNI against the configured panel
+// domain. A domain saved as an IP address is reached without SNI (RFC 6066),
+// but some clients send the literal anyway, so both are accepted for it.
+func serverNameAllowed(serverName, domain string) bool {
+	ip := net.ParseIP(strings.TrimSuffix(strings.TrimPrefix(domain, "["), "]"))
+	if ip != nil {
+		return serverName == "" || ip.Equal(net.ParseIP(serverName))
+	}
+	return strings.EqualFold(serverName, domain)
 }
