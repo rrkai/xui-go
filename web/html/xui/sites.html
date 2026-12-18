@@ -377,12 +377,16 @@
                             <a-input v-model="siteModal.form.upstream" placeholder="http://127.0.0.1:8080"></a-input>
                             <span class="rp-hint">{{ i18n "pages.sites.upstreamHint" }}</span>
                         </a-form-item>
+                        <a-form-item v-if="siteModal.form.kind === 'proxy'" :label="i18n.upstreamHost">
+                            <a-input v-model.trim="siteModal.form.upstreamHost" placeholder="origin.example.com"></a-input>
+                            <span class="rp-hint">{{ i18n "pages.sites.upstreamHostHint" }}</span>
+                        </a-form-item>
                         <a-form-item v-else :label="i18n.root">
                             <a-input v-model="siteModal.form.root" placeholder="/var/www/site"></a-input>
                             <span class="rp-hint">{{ i18n "pages.sites.rootHint" }}</span>
                         </a-form-item>
                         <a-form-item v-if="siteModal.form.kind === 'proxy'" :label="i18n.preserveHost">
-                            <a-switch v-model="siteModal.form.preserveHost"></a-switch>
+                            <a-switch v-model="siteModal.form.preserveHost" :disabled="!!siteModal.form.upstreamHost"></a-switch>
                             <span class="rp-hint">{{ i18n "pages.sites.preserveHostHint" }}</span>
                         </a-form-item>
                         <a-form-item v-if="siteModal.form.kind === 'proxy'" :label="i18n.skipVerify">
@@ -461,6 +465,7 @@
         proxy: '{{ i18n "pages.sites.proxy" }}',
         static: '{{ i18n "pages.sites.static" }}',
         upstream: '{{ i18n "pages.sites.upstream" }}',
+        upstreamHost: '{{ i18n "pages.sites.upstreamHost" }}',
         root: '{{ i18n "pages.sites.root" }}',
         preserveHost: '{{ i18n "pages.sites.preserveHost" }}',
         skipVerify: '{{ i18n "pages.sites.skipVerify" }}',
@@ -490,6 +495,7 @@
         domain: '',
         kind: 'proxy',
         upstream: 'http://127.0.0.1:8080',
+        upstreamHost: '',
         root: '',
         path: '',
         stripPath: false,
@@ -691,6 +697,7 @@
                     domain: record.domain,
                     kind: record.kind || 'proxy',
                     upstream: record.upstream || '',
+                    upstreamHost: record.upstreamHost || '',
                     root: record.root || '',
                     path: record.path || '',
                     stripPath: !!record.stripPath,

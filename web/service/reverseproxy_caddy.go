@@ -415,7 +415,9 @@ func writeReverseProxyHandler(b *strings.Builder, site ReverseProxySite, request
 		return
 	}
 	b.WriteString(indent + "reverse_proxy " + site.Upstream + " {\n")
-	if site.PreserveHost {
+	if site.UpstreamHost != "" {
+		b.WriteString(indent + "\theader_up Host " + site.UpstreamHost + "\n")
+	} else if site.PreserveHost {
 		b.WriteString(indent + "\theader_up Host {host}\n")
 	} else {
 		b.WriteString(indent + "\theader_up Host {upstream_hostport}\n")
@@ -423,8 +425,16 @@ func writeReverseProxyHandler(b *strings.Builder, site ReverseProxySite, request
 	for _, header := range requestHeaders {
 		b.WriteString(indent + "\theader_up " + header.Name + " " + strconv.Quote(header.Value) + "\n")
 	}
-	if site.SkipVerify {
-		b.WriteString(indent + "\ttransport http {\n" + indent + "\t\ttls_insecure_skip_verify\n" + indent + "\t}\n")
+	useTLSName := site.UpstreamHost != "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(site.Upstream)), "https://")
+	if site.SkipVerify || useTLSName {
+		b.WriteString(indent + "\ttransport http {\n")
+		if useTLSName {
+			b.WriteString(indent + "\t\ttls_server_name " + site.UpstreamHost + "\n")
+		}
+		if site.SkipVerify {
+			b.WriteString(indent + "\t\ttls_insecure_skip_verify\n")
+		}
+		b.WriteString(indent + "\t}\n")
 	}
 	b.WriteString(indent + "}\n")
 }

@@ -94,6 +94,85 @@ func TestBuildCaddyfileHostHeader(t *testing.T) {
 	}
 }
 
+func TestBuildCaddyfileUpstreamHost(t *testing.T) {
+	build := func(site ReverseProxySite) string {
+		site.Domain = "app.example.com"
+		site.Kind = "proxy"
+		site.Enabled = true
+		out, err := buildCaddyfile(&ReverseProxyState{Sites: []ReverseProxySite{site}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	httpOut := build(ReverseProxySite{Upstream: "http://1.2.3.4:80", UpstreamHost: "origin.example.com", PreserveHost: true})
+	if !strings.Contains(httpOut, "\t\theader_up Host origin.example.com\n") {
+		t.Errorf("origin host missing:\n%s", httpOut)
+	}
+	if strings.Contains(httpOut, "header_up Host {host}") || strings.Contains(httpOut, "header_up Host {upstream_hostport}") {
+		t.Errorf("origin host should override default host rules:\n%s", httpOut)
+	}
+	if strings.Contains(httpOut, "transport http") || strings.Contains(httpOut, "tls_server_name") {
+		t.Errorf("http upstream should not get TLS options:\n%s", httpOut)
+	}
+
+	httpsOut := build(ReverseProxySite{Upstream: "https://1.2.3.4:443", UpstreamHost: "origin.example.com", SkipVerify: true})
+	want := "\treverse_proxy https://1.2.3.4:443 {\n" +
+		"\t\theader_up Host origin.example.com\n" +
+		"\t\ttransport http {\n" +
+		"\t\t\ttls_server_name origin.example.com\n" +
+		"\t\t\ttls_insecure_skip_verify\n" +
+		"\t\t}\n" +
+		"\t}\n"
+	if !strings.Contains(httpsOut, want) {
+		t.Errorf("https origin host block mismatch, want:\n%s\ngot:\n%s", want, httpsOut)
+	}
+	if strings.Count(httpsOut, "transport http {") != 1 {
+		t.Errorf("expected one transport block:\n%s", httpsOut)
+	}
+}
+
+func TestValidateReverseProxySiteUpstreamHost(t *testing.T) {
+	site := ReverseProxySite{
+		Domain:       "a.example.com",
+		Kind:         "proxy",
+		Upstream:     "http://1.2.3.4:80",
+		UpstreamHost: " Origin.Example.COM ",
+	}
+	if err := validateReverseProxySite(&site); err != nil {
+		t.Fatal(err)
+	}
+	if site.UpstreamHost != "origin.example.com" {
+		t.Fatalf("upstreamHost = %q, want origin.example.com", site.UpstreamHost)
+	}
+
+	for _, host := range []string{"1.2.3.4", "bad host", "origin.example.com:443", "https://origin.example.com", "bad_host.example.com"} {
+		site := ReverseProxySite{
+			Domain:       "a.example.com",
+			Kind:         "proxy",
+			Upstream:     "http://1.2.3.4:80",
+			UpstreamHost: host,
+		}
+		if err := validateReverseProxySite(&site); err == nil {
+			t.Errorf("expected validation error for upstreamHost %q", host)
+		}
+	}
+
+	static := ReverseProxySite{
+		Domain:       "a.example.com",
+		Kind:         "static",
+		Root:         t.TempDir(),
+		UpstreamHost: "origin.example.com",
+	}
+	if err := validateReverseProxySite(&static); err != nil {
+		t.Fatal(err)
+	}
+	if static.UpstreamHost != "" {
+		t.Errorf("static site should drop upstreamHost, got %q", static.UpstreamHost)
+	}
+}
+
 func TestValidateReverseProxySiteAdvancedFields(t *testing.T) {
 	site := ReverseProxySite{
 		Domain:         "app.example.com",

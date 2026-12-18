@@ -42,6 +42,7 @@ type ReverseProxySite struct {
 	ResponseHeaders string `json:"responseHeaders,omitempty"`
 	PreserveHost    bool   `json:"preserveHost"`
 	SkipVerify      bool   `json:"skipVerify"`
+	UpstreamHost    string `json:"upstreamHost,omitempty"`
 	Enabled         bool   `json:"enabled"`
 	CreatedAt       int64  `json:"createdAt"`
 	LastError       string `json:"lastError,omitempty"`
@@ -174,6 +175,7 @@ func (site *ReverseProxySite) normalize() {
 		site.Kind = "proxy"
 	}
 	site.Upstream = strings.TrimSpace(site.Upstream)
+	site.UpstreamHost = strings.ToLower(strings.TrimSpace(site.UpstreamHost))
 	site.Root = strings.TrimSpace(site.Root)
 	site.Path = strings.TrimSpace(site.Path)
 	site.RequestHeaders = normalizeHeaderText(site.RequestHeaders)
@@ -251,6 +253,17 @@ func validateReverseProxySite(site *ReverseProxySite) error {
 		if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 			return fmt.Errorf("上游地址不能包含查询参数、锚点或账号密码")
 		}
+		if site.UpstreamHost != "" {
+			if len(site.UpstreamHost) > 253 {
+				return fmt.Errorf("源站域名过长")
+			}
+			if net.ParseIP(site.UpstreamHost) != nil {
+				return fmt.Errorf("源站域名请填写域名，不要直接填 IP")
+			}
+			if !reverseProxySiteDomainRegex.MatchString(site.UpstreamHost) {
+				return fmt.Errorf("源站域名格式不正确：%s", site.UpstreamHost)
+			}
+		}
 		if site.SkipVerify && u.Scheme != "https" {
 			return fmt.Errorf("忽略上游证书校验仅适用于 https:// 上游")
 		}
@@ -270,6 +283,7 @@ func validateReverseProxySite(site *ReverseProxySite) error {
 		}
 		site.Root = filepath.Clean(site.Root)
 		site.Upstream = ""
+		site.UpstreamHost = ""
 	default:
 		return fmt.Errorf("未知站点类型：%s", site.Kind)
 	}

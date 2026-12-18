@@ -27,6 +27,7 @@ type reverseProxySiteForm struct {
 	ResponseHeaders string `json:"responseHeaders" form:"responseHeaders"`
 	PreserveHost    bool   `json:"preserveHost" form:"preserveHost"`
 	SkipVerify      bool   `json:"skipVerify" form:"skipVerify"`
+	UpstreamHost    string `json:"upstreamHost" form:"upstreamHost"`
 	Enabled         bool   `json:"enabled" form:"enabled"`
 }
 
@@ -94,6 +95,7 @@ func (a *ReverseProxyController) siteFromForm(form *reverseProxySiteForm) servic
 		ResponseHeaders: form.ResponseHeaders,
 		PreserveHost:    form.PreserveHost,
 		SkipVerify:      form.SkipVerify,
+		UpstreamHost:    form.UpstreamHost,
 		Enabled:         form.Enabled,
 	}
 }
