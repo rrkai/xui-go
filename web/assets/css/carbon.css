@@ -1690,3 +1690,229 @@
         font-size: 17px;
     }
 }
+
+/* inbound realtime speed */
+
+.cb-speed-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    margin: 0 2px 0 0;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--cb-accent-t);
+    color: var(--cb-accent);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 22px;
+    vertical-align: middle;
+    cursor: pointer;
+    transition: background-color .18s var(--cb-ease), color .18s var(--cb-ease);
+}
+
+.cb-speed-pill .anticon {
+    font-size: 11px;
+}
+
+.cb-speed-pill:hover,
+.cb-speed-pill.on {
+    background: var(--cb-accent);
+    color: var(--cb-on-accent);
+}
+
+.cb-speed-float {
+    position: fixed;
+    top: 96px;
+    right: 24px;
+    z-index: 900;
+    display: flex;
+    flex-direction: column;
+    width: 498px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 32px);
+    overflow: hidden;
+    border-radius: var(--cb-radius);
+    background: var(--cb-glass-solid);
+    box-shadow: var(--cb-shadow);
+    color: var(--cb-text);
+    font-family: var(--cb-font);
+}
+
+.cb-speed-float-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 10px 12px 16px;
+    border-bottom: 1px solid var(--cb-sep);
+    cursor: move;
+    touch-action: none;
+    user-select: none;
+}
+
+.cb-speed-float-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--cb-text);
+    font-size: 14px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.cb-speed-float-title .anticon {
+    color: var(--cb-accent);
+}
+
+.cb-speed-float-sub {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--cb-text-3);
+    font-size: 11.5px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.cb-speed-float-close {
+    flex: none;
+    margin-left: auto;
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--cb-text-2);
+    font-size: 12px;
+    cursor: pointer;
+    transition: background-color .18s var(--cb-ease), color .18s var(--cb-ease);
+}
+
+.cb-speed-float-close:hover {
+    background: var(--cb-hover);
+    color: var(--cb-text);
+}
+
+.cb-speed-float-body {
+    padding: 8px 10px 10px;
+    overflow-y: auto;
+}
+
+.cb-speed-head,
+.cb-speed-row {
+    display: grid;
+    grid-template-columns: 22px 116px 46px 84px 84px 84px;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 6px;
+}
+
+.cb-speed-head {
+    padding-top: 2px;
+    padding-bottom: 4px;
+    color: var(--cb-text-3);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.cb-speed-head .num,
+.cb-speed-val {
+    text-align: right;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.cb-speed-row {
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+}
+
+.cb-speed-row:hover {
+    background: var(--cb-hover);
+}
+
+.cb-speed-name {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--cb-text);
+    font-weight: 600;
+}
+
+.cb-speed-row > *,
+.cb-speed-head > * {
+    min-width: 0;
+}
+
+.cb-speed-port {
+    color: var(--cb-text-3);
+    font-size: 11.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.cb-speed-val.up {
+    color: var(--cb-green);
+}
+
+.cb-speed-val.down {
+    color: var(--cb-blue);
+}
+
+.cb-speed-val.total {
+    color: var(--cb-text);
+    font-weight: 700;
+}
+
+.cb-speed-val small {
+    margin-left: 1px;
+    color: var(--cb-text-3);
+    font-size: 10px;
+    font-weight: 500;
+}
+
+.cb-speed-empty {
+    padding: 20px 8px 16px;
+    text-align: center;
+    color: var(--cb-text-3);
+    font-size: 12.5px;
+}
+
+@media (max-width: 560px) {
+    .cb-speed-float {
+        top: 16px;
+        right: 8px;
+    }
+
+    .cb-speed-float-sub {
+        display: none;
+    }
+
+    .cb-speed-float-body {
+        padding: 8px;
+    }
+
+    .cb-speed-head,
+    .cb-speed-row {
+        grid-template-columns: minmax(88px, 1fr) 32px 60px 60px 64px;
+        gap: 3px;
+        padding-left: 4px;
+        padding-right: 4px;
+        font-size: 11px;
+    }
+
+    .cb-speed-row .cb-rank-no,
+    .cb-speed-head > span:first-child {
+        display: none;
+    }
+}

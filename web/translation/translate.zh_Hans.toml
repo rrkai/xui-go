@@ -173,6 +173,15 @@
 "expireNone" = "暂无启用中的到期客户端"
 "expired" = "已过期"
 "expiresToday" = "今日到期"
+"inboundSpeed" = "入站网速"
+"inboundSpeedSub" = "总网速前 15 · 每 2 秒刷新"
+"inboundSpeedInbound" = "入站"
+"inboundSpeedUnnamed" = "未命名"
+"inboundSpeedUp" = "上行"
+"inboundSpeedDown" = "下行"
+"inboundSpeedTotal" = "总速"
+"inboundSpeedEmpty" = "暂无入站流量"
+"inboundSpeedXrayStopped" = "Xray 未运行"
 
 [pages.inbounds]
 "title" = "入站列表"

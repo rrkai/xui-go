@@ -238,6 +238,10 @@
                         <strong>{{ i18n "usage" }}:</strong>
                         <a-tag color="blue" style="margin-right: 3px;">RAM [[ sizeFormat(status.appStats.mem) ]]</a-tag>
                         <a-tag color="blue">Threads [[ status.appStats.threads ]]</a-tag>
+                        <button type="button" class="cb-speed-pill" :class="{on: inboundSpeed.visible}" @click="toggleInboundSpeed">
+                            <a-icon type="line-chart"></a-icon>
+                            <span>{{ i18n "pages.index.inboundSpeed" }}</span>
+                        </button>
                     </a-card>
                 </a-col>
             </a-row>
@@ -302,6 +306,41 @@
                     </a-card>
                 </a-col>
             </a-row>
+
+            <div v-if="inboundSpeed.visible" class="cb-speed-float" :style="inboundSpeedStyle" ref="speedFloat">
+                <div class="cb-speed-float-head" @pointerdown="startInboundSpeedDrag">
+                    <span class="cb-speed-float-title">
+                        <a-icon type="line-chart"></a-icon>
+                        <span>{{ i18n "pages.index.inboundSpeed" }}</span>
+                    </span>
+                    <span class="cb-speed-float-sub">{{ i18n "pages.index.inboundSpeedSub" }}</span>
+                    <button type="button" class="cb-speed-float-close" :title="'{{ i18n "close" }}'"
+                            @pointerdown.stop @click="closeInboundSpeed">
+                        <a-icon type="close"></a-icon>
+                    </button>
+                </div>
+                <div class="cb-speed-float-body">
+                    <div class="cb-speed-head">
+                        <span></span>
+                        <span>{{ i18n "pages.index.inboundSpeedInbound" }}</span>
+                        <span>{{ i18n "pages.inbounds.port" }}</span>
+                        <span class="num">{{ i18n "pages.index.inboundSpeedUp" }}</span>
+                        <span class="num">{{ i18n "pages.index.inboundSpeedDown" }}</span>
+                        <span class="num">{{ i18n "pages.index.inboundSpeedTotal" }}</span>
+                    </div>
+                    <div v-if="inboundSpeed.items.length" class="cb-speed-list">
+                        <div class="cb-speed-row" v-for="(item, index) in inboundSpeed.items" :key="item.tag || item.port">
+                            <span class="cb-rank-no" :class="'n' + (index + 1)">[[ index + 1 ]]</span>
+                            <span class="cb-speed-name" :title="inboundSpeedTitle(item)">[[ item.remark || i18nSpeedUnnamed ]]</span>
+                            <span class="cb-speed-port">[[ item.port ]]</span>
+                            <span class="cb-speed-val up">↑ [[ rateFormat(item.up) ]]<small>/s</small></span>
+                            <span class="cb-speed-val down">↓ [[ rateFormat(item.down) ]]<small>/s</small></span>
+                            <span class="cb-speed-val total">[[ rateFormat(item.total) ]]<small>/s</small></span>
+                        </div>
+                    </div>
+                    <div v-else class="cb-speed-empty">[[ inboundSpeedEmptyText ]]</div>
+                </div>
+            </div>
         </a-layout-content>
 
     </a-layout>
@@ -621,6 +660,19 @@
             rank: {today: [], yesterday: [], beforeYesterday: []},
             expiryItems: [],
             remainingItems: [],
+            inboundSpeed: {
+                visible: false,
+                items: [],
+                loading: false,
+                dragging: false,
+                x: null,
+                y: null,
+                dragOffsetX: 0,
+                dragOffsetY: 0,
+            },
+            i18nSpeedEmpty: '{{ i18n "pages.index.inboundSpeedEmpty" }}',
+            i18nSpeedXrayStopped: '{{ i18n "pages.index.inboundSpeedXrayStopped" }}',
+            i18nSpeedUnnamed: '{{ i18n "pages.index.inboundSpeedUnnamed" }}',
             updateCheck: {hasUpdate: false, url: '', latest: '', notes: '', publishedAt: '', fromVersion: '', modalVisible: false, starting: false, updating: false, error: ''},
             i18nOnline: '{{ i18n "pages.index.online" }}',
             i18nOffline: '{{ i18n "pages.index.offline" }}',
@@ -667,6 +719,22 @@
             },
             rankItems() {
                 return this.rank[this.rankTab] || [];
+            },
+            inboundSpeedStyle() {
+                if (this.inboundSpeed.x === null || this.inboundSpeed.y === null) {
+                    return {};
+                }
+                return {
+                    left: this.inboundSpeed.x + 'px',
+                    top: this.inboundSpeed.y + 'px',
+                    right: 'auto',
+                };
+            },
+            inboundSpeedEmptyText() {
+                if (this.status.xray.state !== State.Running) {
+                    return this.i18nSpeedXrayStopped;
+                }
+                return this.i18nSpeedEmpty;
             },
             trafficChart() {
                 const points = this.trafficHistory;
@@ -748,6 +816,83 @@
                         app.$message.success('{{ i18n "copied" }}');
                     }
                 });
+            },
+            inboundSpeedTitle(item) {
+                return (item.remark || this.i18nSpeedUnnamed) + ':' + item.port;
+            },
+            toggleInboundSpeed() {
+                if (this.inboundSpeed.visible) {
+                    this.closeInboundSpeed();
+                    return;
+                }
+                this.inboundSpeed.visible = true;
+                this.inboundSpeed.items = [];
+                this.getInboundSpeeds();
+            },
+            closeInboundSpeed() {
+                this.inboundSpeed.visible = false;
+                this.stopInboundSpeedDrag();
+            },
+            async getInboundSpeeds() {
+                if (!this.inboundSpeed.visible || this.inboundSpeed.loading) {
+                    return;
+                }
+                this.inboundSpeed.loading = true;
+                try {
+                    const msg = await HttpUtil.get('/server/inboundSpeeds');
+                    if (msg.success && Array.isArray(msg.obj) && this.inboundSpeed.visible) {
+                        this.inboundSpeed.items = msg.obj;
+                    }
+                } catch (e) {
+                    console.error(e);
+                } finally {
+                    this.inboundSpeed.loading = false;
+                }
+            },
+            startInboundSpeedDrag(e) {
+                if (e.pointerType === 'mouse' && e.button !== 0) {
+                    return;
+                }
+                const el = this.$refs.speedFloat;
+                if (!el) {
+                    return;
+                }
+                const rect = el.getBoundingClientRect();
+                this.inboundSpeed.x = rect.left;
+                this.inboundSpeed.y = rect.top;
+                this.inboundSpeed.dragOffsetX = e.clientX - rect.left;
+                this.inboundSpeed.dragOffsetY = e.clientY - rect.top;
+                this.inboundSpeed.dragging = true;
+                window.addEventListener('pointermove', this.onInboundSpeedDrag);
+                window.addEventListener('pointerup', this.stopInboundSpeedDrag);
+                window.addEventListener('pointercancel', this.stopInboundSpeedDrag);
+                if (e.cancelable) {
+                    e.preventDefault();
+                }
+            },
+            onInboundSpeedDrag(e) {
+                if (!this.inboundSpeed.dragging) {
+                    return;
+                }
+                const el = this.$refs.speedFloat;
+                const width = el ? el.offsetWidth : 440;
+                const height = el ? el.offsetHeight : 300;
+                const margin = 8;
+                const maxX = Math.max(margin, window.innerWidth - width - margin);
+                const maxY = Math.max(margin, window.innerHeight - height - margin);
+                const x = Math.min(Math.max(margin, e.clientX - this.inboundSpeed.dragOffsetX), maxX);
+                const y = Math.min(Math.max(margin, e.clientY - this.inboundSpeed.dragOffsetY), maxY);
+                this.inboundSpeed.x = x;
+                this.inboundSpeed.y = y;
+            },
+            stopInboundSpeedDrag() {
+                if (!this.inboundSpeed.dragging) {
+                    return;
+                }
+                this.inboundSpeed.dragging = false;
+                window.removeEventListener('pointermove', this.onInboundSpeedDrag);
+                window.removeEventListener('pointerup', this.stopInboundSpeedDrag);
+                window.removeEventListener('pointercancel', this.stopInboundSpeedDrag);
             },
             async getDashboardWidgets() {
                 try {
@@ -1108,6 +1253,9 @@
                     tick = 0;
                     this.getStatus();
                     this.getDashboardWidgets();
+                    if (this.inboundSpeed.visible) {
+                        this.getInboundSpeeds();
+                    }
                 }
             });
             while (true) {
@@ -1116,6 +1264,9 @@
                         await this.getStatus();
                     } catch (e) {
                         console.error(e);
+                    }
+                    if (this.inboundSpeed.visible) {
+                        this.getInboundSpeeds();
                     }
                     if (++tick % 15 === 0) {
                         this.getDashboardWidgets();

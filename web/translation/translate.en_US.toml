@@ -173,6 +173,15 @@
 "expireNone" = "No clients with an expiry date"
 "expired" = "Expired"
 "expiresToday" = "Expires today"
+"inboundSpeed" = "Inbound Speed"
+"inboundSpeedSub" = "Top 15 by total rate · every 2s"
+"inboundSpeedInbound" = "Inbound"
+"inboundSpeedUnnamed" = "Unnamed"
+"inboundSpeedUp" = "Up"
+"inboundSpeedDown" = "Down"
+"inboundSpeedTotal" = "Total"
+"inboundSpeedEmpty" = "No inbound traffic"
+"inboundSpeedXrayStopped" = "Xray is not running"
 
 [pages.inbounds]
 "title" = "Inbounds"

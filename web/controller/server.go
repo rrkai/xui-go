@@ -49,6 +49,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.GET("/clientExpiry", a.clientExpiry)
 	g.GET("/remainingTraffic", a.remainingTraffic)
 	g.GET("/dashboard", a.dashboard)
+	g.GET("/inboundSpeeds", a.inboundSpeeds)
 	g.GET("/checkUpdate", a.checkUpdate)
 	g.GET("/panelUpdateStatus", a.panelUpdateStatus)
 	g.POST("/panelUpdate", a.panelUpdate)
@@ -161,6 +162,14 @@ func (a *ServerController) remainingTraffic(c *gin.Context) {
 func (a *ServerController) dashboard(c *gin.Context) {
 	widgets, err := a.serverService.GetDashboardWidgets(10)
 	jsonObj(c, widgets, err)
+}
+
+func (a *ServerController) inboundSpeeds(c *gin.Context) {
+	speeds, err := (&service.XrayService{}).GetInboundSpeeds(15)
+	if err != nil {
+		speeds = []service.InboundSpeedItem{}
+	}
+	jsonObj(c, speeds, nil)
 }
 
 func (a *ServerController) checkUpdate(c *gin.Context) {

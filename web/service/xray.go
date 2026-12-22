@@ -292,11 +292,20 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	if !s.IsXrayRunning() {
 		return nil, nil, errors.New("xray is not running")
 	}
-	if err := s.xrayAPI.Init(p.GetAPIAddr()); err != nil {
+	xrayStatsMu.Lock()
+	defer xrayStatsMu.Unlock()
+
+	api := &xray.XrayAPI{}
+	if err := api.Init(p.GetAPIAddr()); err != nil {
 		return nil, nil, err
 	}
-	defer s.xrayAPI.Close()
-	return s.xrayAPI.GetTraffic(true)
+	defer api.Close()
+	traffics, clientTraffics, err := api.GetTraffic(true)
+	if err != nil {
+		return nil, nil, err
+	}
+	resetInboundSpeedBaselineLocked(time.Now())
+	return traffics, clientTraffics, nil
 }
 
 func (s *XrayService) RefreshOnlineUsersCache() error {
