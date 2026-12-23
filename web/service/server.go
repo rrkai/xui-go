@@ -155,6 +155,120 @@ type ServerService struct {
 	routingRuleService RoutingRuleService
 }
 
+const statusSlowRefreshInterval = 10 * time.Second
+
+type statusSlowData struct {
+	diskCurrent uint64
+	diskTotal   uint64
+	tcpCount    int
+	udpCount    int
+	temps       []TempSensor
+	hostName    string
+	ipv4        string
+	ipv6        string
+}
+
+type statusSlowCache struct {
+	mu          sync.Mutex
+	refreshedAt time.Time
+	data        statusSlowData
+}
+
+var serverStatusSlowCache statusSlowCache
+
+func (d statusSlowData) clone() statusSlowData {
+	d.temps = append([]TempSensor(nil), d.temps...)
+	return d
+}
+
+func (c *statusSlowCache) get(now time.Time, load func() statusSlowData) statusSlowData {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.refreshedAt.IsZero() && now.After(c.refreshedAt) && now.Sub(c.refreshedAt) < statusSlowRefreshInterval {
+		return c.data.clone()
+	}
+	data := load()
+	c.data = data.clone()
+	c.refreshedAt = now
+	return c.data.clone()
+}
+
+func (c *statusSlowCache) invalidate() {
+	c.mu.Lock()
+	c.refreshedAt = time.Time{}
+	c.mu.Unlock()
+}
+
+// InvalidateStatusCache forces the next GetStatus call to refresh the cached
+// disk, connection, sensor and host info fields.
+func (s *ServerService) InvalidateStatusCache() {
+	serverStatusSlowCache.invalidate()
+}
+
+func loadStatusSlow() statusSlowData {
+	var data statusSlowData
+
+	if distInfo, err := disk.Usage("/"); err != nil {
+		logger.Warning("get dist usage failed:", err)
+	} else {
+		data.diskCurrent = distInfo.Used
+		data.diskTotal = distInfo.Total
+	}
+
+	tcpCount, err := sys.GetTCPCount()
+	data.tcpCount = tcpCount
+	if err != nil {
+		logger.Warning("get tcp connections failed:", err)
+	}
+
+	udpCount, err := sys.GetUDPCount()
+	data.udpCount = udpCount
+	if err != nil {
+		logger.Warning("get udp connections failed:", err)
+	}
+
+	if temps, err := sensors.SensorsTemperatures(); err == nil {
+		for _, t := range temps {
+			if t.Temperature <= 0 || t.Temperature >= 150 {
+				continue
+			}
+			name := strings.TrimSpace(t.SensorKey)
+			if name == "" {
+				name = "sensor"
+			}
+			data.temps = append(data.temps, TempSensor{Name: name, Temp: t.Temperature})
+			if len(data.temps) == 2 {
+				break
+			}
+		}
+	}
+
+	data.hostName, _ = os.Hostname()
+	var settingService SettingService
+	if panelTitle, err := settingService.GetPanelTitle(); err == nil && panelTitle != "" {
+		data.hostName = panelTitle
+	}
+
+	netInterfaces, _ := net.Interfaces()
+	for i := 0; i < len(netInterfaces); i++ {
+		if len(netInterfaces[i].Flags) > 2 && netInterfaces[i].Flags[0] == "up" && netInterfaces[i].Flags[1] != "loopback" {
+			addrs := netInterfaces[i].Addrs
+			for _, address := range addrs {
+				ip := strings.Split(address.Addr, "/")[0]
+				if strings.Contains(ip, ".") {
+					data.ipv4 += ip + " "
+				} else if !strings.HasPrefix(ip, "fe80:") {
+					data.ipv6 += ip + " "
+				}
+			}
+		}
+	}
+	data.ipv4 = strings.TrimSpace(data.ipv4)
+	data.ipv6 = strings.TrimSpace(data.ipv6)
+
+	return data
+}
+
 func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	now := time.Now()
 	status := &Status{
@@ -193,14 +307,6 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		status.Swap.Total = swapInfo.Total
 	}
 
-	distInfo, err := disk.Usage("/")
-	if err != nil {
-		logger.Warning("get dist usage failed:", err)
-	} else {
-		status.Disk.Current = distInfo.Used
-		status.Disk.Total = distInfo.Total
-	}
-
 	avgState, err := load.Avg()
 	if err != nil {
 		logger.Warning("get load avg failed:", err)
@@ -226,32 +332,6 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		}
 	} else {
 		logger.Warning("can not find io counters")
-	}
-
-	status.TcpCount, err = sys.GetTCPCount()
-	if err != nil {
-		logger.Warning("get tcp connections failed:", err)
-	}
-
-	status.UdpCount, err = sys.GetUDPCount()
-	if err != nil {
-		logger.Warning("get udp connections failed:", err)
-	}
-
-	if temps, err := sensors.SensorsTemperatures(); err == nil {
-		for _, t := range temps {
-			if t.Temperature <= 0 || t.Temperature >= 150 {
-				continue
-			}
-			name := strings.TrimSpace(t.SensorKey)
-			if name == "" {
-				name = "sensor"
-			}
-			status.Temps = append(status.Temps, TempSensor{Name: name, Temp: t.Temperature})
-			if len(status.Temps) == 2 {
-				break
-			}
-		}
 	}
 
 	if s.xrayService.IsXrayRunning() {
@@ -280,31 +360,15 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 		status.AppStats.Uptime = 0
 	}
 
-	status.HostInfo.HostName, _ = os.Hostname()
-	var settingService SettingService
-	if panelTitle, err := settingService.GetPanelTitle(); err == nil && panelTitle != "" {
-		status.HostInfo.HostName = panelTitle
-	}
-
-	// get ip address
-	netInterfaces, _ := net.Interfaces()
-	for i := 0; i < len(netInterfaces); i++ {
-		if len(netInterfaces[i].Flags) > 2 && netInterfaces[i].Flags[0] == "up" && netInterfaces[i].Flags[1] != "loopback" {
-			addrs := netInterfaces[i].Addrs
-
-			for _, address := range addrs {
-				ip := strings.Split(address.Addr, "/")[0]
-				if strings.Contains(ip, ".") {
-					status.HostInfo.Ipv4 += ip + " "
-				} else if !strings.HasPrefix(ip, "fe80:") {
-					status.HostInfo.Ipv6 += ip + " "
-				}
-			}
-		}
-	}
-
-	status.HostInfo.Ipv4 = strings.TrimSpace(status.HostInfo.Ipv4)
-	status.HostInfo.Ipv6 = strings.TrimSpace(status.HostInfo.Ipv6)
+	slow := serverStatusSlowCache.get(now, loadStatusSlow)
+	status.Disk.Current = slow.diskCurrent
+	status.Disk.Total = slow.diskTotal
+	status.TcpCount = slow.tcpCount
+	status.UdpCount = slow.udpCount
+	status.Temps = slow.temps
+	status.HostInfo.HostName = slow.hostName
+	status.HostInfo.Ipv4 = slow.ipv4
+	status.HostInfo.Ipv6 = slow.ipv6
 
 	return status
 }

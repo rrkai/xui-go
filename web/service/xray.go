@@ -21,6 +21,13 @@ var (
 	lock              sync.Mutex
 	isNeedXrayRestart atomic.Bool
 	result            string
+
+	onlineAPIMu   sync.Mutex
+	onlineAPIAddr string
+	onlineAPI     *xray.XrayAPI
+
+	statsAPIAddr string
+	statsAPI     *xray.XrayAPI
 )
 
 type XrayService struct {
@@ -29,7 +36,6 @@ type XrayService struct {
 	routingRuleService RoutingRuleService
 	settingService     SettingService
 	xraySettingService XraySettingService
-	xrayAPI            xray.XrayAPI
 }
 
 func (s *XrayService) IsXrayRunning() bool {
@@ -288,6 +294,25 @@ func (s *XrayService) mergeRoutingRules(routerConfig json_util.RawMessage) (json
 	return json_util.RawMessage(b), nil
 }
 
+// sharedStatsAPI keeps one gRPC connection for stats polling. Callers must
+// hold xrayStatsMu.
+func sharedStatsAPI(addr string) (*xray.XrayAPI, error) {
+	if statsAPI == nil || statsAPIAddr != addr {
+		if statsAPI != nil {
+			statsAPI.Close()
+			statsAPI = nil
+			statsAPIAddr = ""
+		}
+		api := &xray.XrayAPI{}
+		if err := api.Init(addr); err != nil {
+			return nil, err
+		}
+		statsAPI = api
+		statsAPIAddr = addr
+	}
+	return statsAPI, nil
+}
+
 func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, error) {
 	if !s.IsXrayRunning() {
 		return nil, nil, errors.New("xray is not running")
@@ -295,11 +320,10 @@ func (s *XrayService) GetXrayTraffic() ([]*xray.Traffic, []*xray.ClientTraffic, 
 	xrayStatsMu.Lock()
 	defer xrayStatsMu.Unlock()
 
-	api := &xray.XrayAPI{}
-	if err := api.Init(p.GetAPIAddr()); err != nil {
+	api, err := sharedStatsAPI(p.GetAPIAddr())
+	if err != nil {
 		return nil, nil, err
 	}
-	defer api.Close()
 	traffics, clientTraffics, err := api.GetTraffic(true)
 	if err != nil {
 		return nil, nil, err
@@ -313,12 +337,23 @@ func (s *XrayService) RefreshOnlineUsersCache() error {
 		ClearOnlineUsersCache()
 		return nil
 	}
-	if err := s.xrayAPI.Init(p.GetAPIAddr()); err != nil {
-		return err
+	onlineAPIMu.Lock()
+	defer onlineAPIMu.Unlock()
+	addr := p.GetAPIAddr()
+	if onlineAPI == nil || onlineAPIAddr != addr {
+		if onlineAPI != nil {
+			onlineAPI.Close()
+			onlineAPI = nil
+			onlineAPIAddr = ""
+		}
+		api := &xray.XrayAPI{}
+		if err := api.Init(addr); err != nil {
+			return err
+		}
+		onlineAPI = api
+		onlineAPIAddr = addr
 	}
-	defer s.xrayAPI.Close()
-
-	users, err := s.xrayAPI.GetUsersOnlineInfo()
+	users, err := onlineAPI.GetUsersOnlineInfo()
 	if err != nil {
 		return err
 	}

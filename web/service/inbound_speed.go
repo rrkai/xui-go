@@ -7,7 +7,6 @@ import (
 
 	"github.com/alireza0/x-ui/database"
 	"github.com/alireza0/x-ui/database/model"
-	"github.com/alireza0/x-ui/xray"
 )
 
 const inboundSpeedStaleAfter = 15 * time.Second
@@ -103,12 +102,10 @@ func sampleInboundSpeeds() (map[string]inboundCounter, error) {
 	xrayStatsMu.Lock()
 	defer xrayStatsMu.Unlock()
 
-	api := &xray.XrayAPI{}
-	if err := api.Init(p.GetAPIAddr()); err != nil {
+	api, err := sharedStatsAPI(p.GetAPIAddr())
+	if err != nil {
 		return nil, err
 	}
-	defer api.Close()
-
 	stats, err := api.GetInboundTraffic(false)
 	if err != nil {
 		return nil, err

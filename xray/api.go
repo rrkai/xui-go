@@ -377,6 +377,11 @@ func (x *XrayAPI) GetUsersOnlineInfo() ([]OnlineUserInfo, error) {
 	return result, nil
 }
 
+var (
+	trafficStatRegex     = regexp.MustCompile("(inbound|outbound)>>>([^>]+)>>>traffic>>>(downlink|uplink)")
+	userTrafficStatRegex = regexp.MustCompile("(user)>>>([^>]+)>>>traffic>>>(downlink|uplink)")
+)
+
 var inboundTrafficStatRegex = regexp.MustCompile("^inbound>>>([^>]+)>>>traffic>>>(downlink|uplink)$")
 
 func (x *XrayAPI) GetInboundTraffic(reset bool) (map[string]*Traffic, error) {
@@ -426,8 +431,6 @@ func (x *XrayAPI) GetTraffic(reset bool) ([]*Traffic, []*ClientTraffic, error) {
 	if x.grpcClient == nil {
 		return nil, nil, common.NewError("xray api is not initialized")
 	}
-	trafficRegex := regexp.MustCompile("(inbound|outbound)>>>([^>]+)>>>traffic>>>(downlink|uplink)")
-	ClientTrafficRegex := regexp.MustCompile("(user)>>>([^>]+)>>>traffic>>>(downlink|uplink)")
 
 	client := *x.StatsServiceClient
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
@@ -445,10 +448,10 @@ func (x *XrayAPI) GetTraffic(reset bool) ([]*Traffic, []*ClientTraffic, error) {
 	clientTraffics := make([]*ClientTraffic, 0)
 	traffics := make([]*Traffic, 0)
 	for _, stat := range resp.GetStat() {
-		matchs := trafficRegex.FindStringSubmatch(stat.Name)
+		matchs := trafficStatRegex.FindStringSubmatch(stat.Name)
 		if len(matchs) < 3 {
 
-			matchs := ClientTrafficRegex.FindStringSubmatch(stat.Name)
+			matchs := userTrafficStatRegex.FindStringSubmatch(stat.Name)
 			if len(matchs) < 3 {
 				continue
 			} else {

@@ -12,6 +12,10 @@ func (stubFirewall) Block(key BlockKey) error {
 	return nil
 }
 
+func (stubFirewall) BlockMany(keys []BlockKey) error {
+	return nil
+}
+
 func (stubFirewall) Init() error {
 	return nil
 }

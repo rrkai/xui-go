@@ -18,6 +18,8 @@ func (j *IpLimitJob) Run() {
 		logger.Warning("refresh online users failed:", err)
 		return
 	}
-
+	if !service.HasIpLimitWork() {
+		return
+	}
 	service.ProcessIpLimitCron(j.xrayService.GetOnlineUsers())
 }

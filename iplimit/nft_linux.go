@@ -224,3 +224,47 @@ func (f *nftFirewall) Block(key BlockKey) error {
 	}
 	return nil
 }
+
+// BlockMany adds all keys in a single nftables transaction so periodic
+// refreshes do not pay one netlink round trip per blocked IP.
+func (f *nftFirewall) BlockMany(keys []BlockKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.ready {
+		return common.NewError("nftables not ready")
+	}
+	elemsV4 := make([]nftables.SetElement, 0, len(keys))
+	elemsV6 := make([]nftables.SetElement, 0)
+	for _, key := range keys {
+		ipStr := key.IP
+		if n := len(ipStr); n >= 2 && ipStr[0] == '[' && ipStr[n-1] == ']' {
+			ipStr = ipStr[1 : n-1]
+		}
+		ip := net.ParseIP(ipStr)
+		if ip == nil {
+			continue
+		}
+		if v4 := ip.To4(); v4 != nil {
+			elemsV4 = append(elemsV4, nftables.SetElement{Key: concatBlockKeyV4(v4, key.Port)})
+		} else if v6 := ip.To16(); v6 != nil {
+			elemsV6 = append(elemsV6, nftables.SetElement{Key: concatBlockKeyV6(v6, key.Port)})
+		}
+	}
+	if len(elemsV4) > 0 {
+		if err := f.conn.SetAddElements(f.setV4, elemsV4); err != nil {
+			return err
+		}
+	}
+	if len(elemsV6) > 0 {
+		if err := f.conn.SetAddElements(f.setV6, elemsV6); err != nil {
+			return err
+		}
+	}
+	if len(elemsV4)+len(elemsV6) == 0 {
+		return nil
+	}
+	return f.conn.Flush()
+}

@@ -14,6 +14,7 @@ type Firewall interface {
 	Init() (err error)
 	Stop() (err error)
 	Block(key BlockKey) (err error)
+	BlockMany(keys []BlockKey) error
 }
 
 func NewFirewall() Firewall {

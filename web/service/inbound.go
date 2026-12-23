@@ -951,22 +951,13 @@ func (s *InboundService) addInboundTraffic(tx *gorm.DB, traffics []*xray.Traffic
 	if len(traffics) == 0 {
 		return nil
 	}
-
-	var err error
-
+	deltas := make([]trafficDelta, 0, len(traffics))
 	for _, traffic := range traffics {
 		if traffic.IsInbound {
-			err = tx.Model(&model.Inbound{}).Where("tag = ?", traffic.Tag).
-				Updates(map[string]interface{}{
-					"up":   gorm.Expr("up + ?", traffic.Up),
-					"down": gorm.Expr("down + ?", traffic.Down),
-				}).Error
-			if err != nil {
-				return err
-			}
+			deltas = append(deltas, trafficDelta{key: traffic.Tag, up: traffic.Up, down: traffic.Down})
 		}
 	}
-	return nil
+	return addTrafficByKey(tx, "inbounds", "tag", deltas)
 }
 
 type newExpiryTime struct {
@@ -1039,20 +1030,23 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	}
 
 	inboundExpiryTimeMap := make(map[int][]newExpiryTime, 0)
-	for index, t := range dbClientTraffics {
+	expiryUpdates := make([]expiryDelta, 0)
+	for _, t := range dbClientTraffics {
 		if t.ExpiryTime < 0 {
 			newClientExpiryTime := (time.Now().Unix() * 1000) - int64(t.ExpiryTime)
-			newExpiryTime := newExpiryTime{
+			inboundExpiryTimeMap[t.InboundId] = append(inboundExpiryTimeMap[t.InboundId], newExpiryTime{
 				Email:         t.Email,
 				NewExpiryTime: newClientExpiryTime,
-			}
-			inboundExpiryTimeMap[t.InboundId] = append(inboundExpiryTimeMap[t.InboundId], newExpiryTime)
-			dbClientTraffics[index].ExpiryTime = newClientExpiryTime
+			})
+			expiryUpdates = append(expiryUpdates, expiryDelta{key: t.Email, expiry: newClientExpiryTime})
 		}
 	}
 
-	err = s.adjustTraffics(tx, inboundExpiryTimeMap)
-	if err != nil {
+	if err = s.adjustTraffics(tx, inboundExpiryTimeMap); err != nil {
+		return err
+	}
+	if err = setClientExpiryByKey(tx, expiryUpdates); err != nil {
+		logger.Warning("AddClientTraffic update expiry ", err)
 		return err
 	}
 
@@ -1060,24 +1054,15 @@ func (s *InboundService) addClientTraffic(tx *gorm.DB, traffics []*xray.ClientTr
 	for _, traffic := range traffics {
 		trafficByEmail[traffic.Email] = traffic
 	}
+	deltas := make([]trafficDelta, 0, len(dbClientTraffics))
 	for _, dbTraffic := range dbClientTraffics {
 		if traffic, ok := trafficByEmail[dbTraffic.Email]; ok {
-			dbTraffic.Up += traffic.Up
-			dbTraffic.Down += traffic.Down
+			deltas = append(deltas, trafficDelta{key: dbTraffic.Email, up: traffic.Up, down: traffic.Down})
 		}
 	}
-
-	for i := 0; i < len(dbClientTraffics); i += safeBatchSize {
-		end := i + safeBatchSize
-		if end > len(dbClientTraffics) {
-			end = len(dbClientTraffics)
-		}
-
-		err = tx.Save(dbClientTraffics[i:end]).Error
-		if err != nil {
-			logger.Warning("AddClientTraffic update data ", err)
-			return nil
-		}
+	if err = addTrafficByKey(tx, "client_traffics", "email", deltas); err != nil {
+		logger.Warning("AddClientTraffic update data ", err)
+		return err
 	}
 
 	return nil
@@ -1263,6 +1248,9 @@ func (s *InboundService) disableInvalidInbounds(tx *gorm.DB) (bool, int64, error
 	if err != nil {
 		return false, 0, err
 	}
+	if len(tags) == 0 {
+		return false, 0, nil
+	}
 
 	if p != nil {
 		s.xrayApi.Init(p.GetAPIAddr())
@@ -1325,23 +1313,25 @@ func (s *InboundService) disableInvalidClients(tx *gorm.DB) (bool, int64, error)
 		if err != nil {
 			return false, 0, err
 		}
-		s.xrayApi.Init(p.GetAPIAddr())
-		for _, result := range results {
-			onlineIPs := s.collectClientOnlineIPs(result.Email)
-			err1 := s.xrayApi.RemoveUser(result.Tag, result.Email)
-			if err1 == nil {
-				logger.Debug("Client disabled by api:", result.Email)
-				blockIPsForPort(onlineIPs, uint16(result.Port))
-			} else {
-				if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", result.Email)) {
-					logger.Debug("User is already disabled. Nothing to do more...")
+		if len(results) > 0 {
+			s.xrayApi.Init(p.GetAPIAddr())
+			for _, result := range results {
+				onlineIPs := s.collectClientOnlineIPs(result.Email)
+				err1 := s.xrayApi.RemoveUser(result.Tag, result.Email)
+				if err1 == nil {
+					logger.Debug("Client disabled by api:", result.Email)
+					blockIPsForPort(onlineIPs, uint16(result.Port))
 				} else {
-					logger.Debug("Error in disabling client by api:", err1)
-					needRestart = true
+					if strings.Contains(err1.Error(), fmt.Sprintf("User %s not found.", result.Email)) {
+						logger.Debug("User is already disabled. Nothing to do more...")
+					} else {
+						logger.Debug("Error in disabling client by api:", err1)
+						needRestart = true
+					}
 				}
 			}
+			s.xrayApi.Close()
 		}
-		s.xrayApi.Close()
 	}
 	result := tx.Model(xray.ClientTraffic{}).
 		Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true).

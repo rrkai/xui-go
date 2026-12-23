@@ -19,6 +19,8 @@ var (
 	ipLimitMu          sync.RWMutex
 	ipLimitClients     map[string]*IpLimitClientState
 	blockedIPs         map[blockedKey]int64
+	blockedApplied     map[blockedKey]struct{}
+	lastBlockRefresh   time.Time
 	ipLimitFw          iplimit.Firewall
 	ipBlockAfterRemove bool
 )
@@ -28,7 +30,10 @@ var (
 // left, so an open connection alone is not enough; but the traffic job zeroes
 // the core's counters every 10 s, so the window has to outlast that interval or
 // every active client drops out on the refresh that follows a reset.
-const onlineActivityWindow = 20 * time.Second
+const (
+	onlineActivityWindow        = 20 * time.Second
+	ipLimitBlockRefreshInterval = 15 * time.Second
+)
 
 type blockedKey struct {
 	IP   string
@@ -115,6 +120,8 @@ func InitOnlineStore(fw iplimit.Firewall, blockAfterRemove bool) error {
 	ipBlockAfterRemove = blockAfterRemove
 	ipLimitClients = make(map[string]*IpLimitClientState)
 	blockedIPs = make(map[blockedKey]int64)
+	blockedApplied = make(map[blockedKey]struct{})
+	lastBlockRefresh = time.Time{}
 
 	var inboundService InboundService
 	if err := RefreshIpLimitClients(&inboundService); err != nil {
@@ -242,10 +249,12 @@ func blockIPsForPort(ips []string, port uint16) {
 	if len(ips) == 0 || !ipBlockAfterRemove || ipLimitFw == nil || !ipLimitFw.Supported() {
 		return
 	}
+	keys := make([]iplimit.BlockKey, 0, len(ips))
 	for _, ip := range ips {
-		if err := ipLimitFw.Block(iplimit.BlockKey{IP: ip, Port: port}); err != nil {
-			logger.Debug("block ip failed:", err)
-		}
+		keys = append(keys, iplimit.BlockKey{IP: ip, Port: port})
+	}
+	if err := ipLimitFw.BlockMany(keys); err != nil {
+		logger.Debug("block ip failed:", err)
 	}
 }
 
@@ -281,15 +290,21 @@ func sortIPsByLastSeen(ips map[string]int64) []string {
 }
 
 func updateIpLimitOnlineIPs(onlineUsers []xray.OnlineUserInfo) {
+	ipLimitMu.Lock()
+	defer ipLimitMu.Unlock()
+	if len(ipLimitClients) == 0 {
+		return
+	}
+
 	onlineMap := make(map[string]xray.OnlineUserInfo, len(onlineUsers))
 	for _, user := range onlineUsers {
 		onlineMap[user.Email] = user
 	}
 
-	ipLimitMu.Lock()
-	defer ipLimitMu.Unlock()
-
 	deadline := time.Now().Add(iplimit.BlockDuration).Unix()
+	if blockedIPs == nil {
+		blockedIPs = make(map[blockedKey]int64)
+	}
 
 	for email, state := range ipLimitClients {
 		if state.Allowed == nil {
@@ -331,8 +346,18 @@ func updateIpLimitOnlineIPs(onlineUsers []xray.OnlineUserInfo) {
 	}
 }
 
+// HasIpLimitWork reports whether the periodic IP-limit task has anything to do.
+func HasIpLimitWork() bool {
+	if ipLimitFw == nil || !ipLimitFw.Supported() {
+		return false
+	}
+	ipLimitMu.RLock()
+	defer ipLimitMu.RUnlock()
+	return len(ipLimitClients) > 0 || len(blockedIPs) > 0
+}
+
 func ProcessIpLimitCron(onlineUsers []xray.OnlineUserInfo) {
-	if !ipLimitFw.Supported() {
+	if ipLimitFw == nil || !ipLimitFw.Supported() || !HasIpLimitWork() {
 		return
 	}
 	updateIpLimitOnlineIPs(onlineUsers)
@@ -355,14 +380,49 @@ func GetBlockedList() []xray.OnlineUserInfo {
 func reapplyBlocks() {
 	ipLimitMu.Lock()
 	defer ipLimitMu.Unlock()
-	now := time.Now().Unix()
+	if blockedApplied == nil {
+		blockedApplied = make(map[blockedKey]struct{})
+	}
+	now := time.Now()
+	nowUnix := now.Unix()
 	for key, deadline := range blockedIPs {
-		if deadline <= now {
+		if deadline <= nowUnix {
 			delete(blockedIPs, key)
-			continue
+			delete(blockedApplied, key)
 		}
-		if err := ipLimitFw.Block(iplimit.BlockKey{IP: key.IP, Port: key.Port}); err != nil {
-			logger.Debug("block ip limit failed:", err)
+	}
+	for key := range blockedApplied {
+		if _, ok := blockedIPs[key]; !ok {
+			delete(blockedApplied, key)
 		}
+	}
+	if len(blockedIPs) == 0 {
+		lastBlockRefresh = time.Time{}
+		return
+	}
+	// New blocks are applied immediately; existing ones are refreshed well
+	// inside the nftables set timeout instead of on every 2s tick.
+	refreshAll := lastBlockRefresh.IsZero() || now.Sub(lastBlockRefresh) >= ipLimitBlockRefreshInterval
+	pending := make([]iplimit.BlockKey, 0, len(blockedIPs))
+	for key := range blockedIPs {
+		if !refreshAll {
+			if _, ok := blockedApplied[key]; ok {
+				continue
+			}
+		}
+		pending = append(pending, iplimit.BlockKey{IP: key.IP, Port: key.Port})
+	}
+	if len(pending) == 0 {
+		return
+	}
+	if err := ipLimitFw.BlockMany(pending); err != nil {
+		logger.Debug("block ip limit failed:", err)
+		return
+	}
+	for _, key := range pending {
+		blockedApplied[blockedKey{IP: key.IP, Port: key.Port}] = struct{}{}
+	}
+	if refreshAll {
+		lastBlockRefresh = now
 	}
 }

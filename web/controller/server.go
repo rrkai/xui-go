@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -18,11 +19,15 @@ import (
 
 var filenameRegex = regexp.MustCompile(`^[a-zA-Z0-9_\-.]+$`)
 
+const statusRefreshWindow = 60 * time.Second
+
 type ServerController struct {
 	BaseController
 
 	serverService service.ServerService
 
+	statusMu          sync.RWMutex
+	statusRefreshMu   sync.Mutex
 	lastStatus        *service.Status
 	lastGetStatusTime time.Time
 
@@ -117,26 +122,60 @@ func (a *ServerController) certIssue(c *gin.Context) {
 	jsonObj(c, nil, err)
 }
 
+func (a *ServerController) markStatusRequested() {
+	a.statusMu.Lock()
+	a.lastGetStatusTime = time.Now()
+	a.statusMu.Unlock()
+}
+
+func (a *ServerController) statusActive() bool {
+	a.statusMu.RLock()
+	last := a.lastGetStatusTime
+	a.statusMu.RUnlock()
+	return time.Since(last) <= statusRefreshWindow
+}
+
 func (a *ServerController) refreshStatus() {
-	a.lastStatus = a.serverService.GetStatus(a.lastStatus)
+	a.statusRefreshMu.Lock()
+	defer a.statusRefreshMu.Unlock()
+	a.updateStatusLocked()
+}
+
+func (a *ServerController) tryRefreshStatus() {
+	if !a.statusRefreshMu.TryLock() {
+		return
+	}
+	defer a.statusRefreshMu.Unlock()
+	a.updateStatusLocked()
+}
+
+func (a *ServerController) updateStatusLocked() {
+	a.statusMu.RLock()
+	previous := a.lastStatus
+	a.statusMu.RUnlock()
+	next := a.serverService.GetStatus(previous)
+	a.statusMu.Lock()
+	a.lastStatus = next
+	a.statusMu.Unlock()
 }
 
 func (a *ServerController) startTask() {
 	webServer := global.GetWebServer()
 	c := webServer.GetCron()
 	c.AddFunc("@every 2s", func() {
-		now := time.Now()
-		if now.Sub(a.lastGetStatusTime) > time.Minute*3 {
+		if !a.statusActive() {
 			return
 		}
-		a.refreshStatus()
+		a.tryRefreshStatus()
 	})
 }
 
 func (a *ServerController) status(c *gin.Context) {
-	a.lastGetStatusTime = time.Now()
-
-	jsonObj(c, a.lastStatus, nil)
+	a.markStatusRequested()
+	a.statusMu.RLock()
+	last := a.lastStatus
+	a.statusMu.RUnlock()
+	jsonObj(c, last, nil)
 }
 
 func (a *ServerController) hardware(c *gin.Context) {
@@ -197,7 +236,8 @@ func (a *ServerController) setPanelTitle(c *gin.Context) {
 		jsonMsg(c, "set panel title", err)
 		return
 	}
-	a.lastGetStatusTime = time.Now()
+	a.serverService.InvalidateStatusCache()
+	a.markStatusRequested()
 	a.refreshStatus()
 	jsonMsg(c, "set panel title", nil)
 }
@@ -228,7 +268,7 @@ func (a *ServerController) installXray(c *gin.Context) {
 }
 
 func (a *ServerController) stopXrayService(c *gin.Context) {
-	a.lastGetStatusTime = time.Now()
+	a.markStatusRequested()
 	err := a.serverService.StopXrayService()
 	if err != nil {
 		jsonMsg(c, "", err)
@@ -296,7 +336,7 @@ func (a *ServerController) importDB(c *gin.Context) {
 	// Always restart Xray before return
 	defer a.serverService.RestartXrayService()
 	defer func() {
-		a.lastGetStatusTime = time.Now()
+		a.markStatusRequested()
 	}()
 	// Import it
 	err = a.serverService.ImportDB(file)
