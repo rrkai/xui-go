@@ -50,8 +50,8 @@
 ### 运维与更新
 
 - 面板内在线更新：显示进度，完成后按版本号自动刷新；失败直接提示退出码，可重试，日志见 `/var/log/x-ui-update.log`
-- 出站默认路由保护：编辑或删除第一个出站后自动重启 Xray 让默认路由生效；非第一个出站保持热更新，不重启内核
-- 在线切换 Xray 版本：默认 `v26.6.27`，最低 `v26.4.25`，离线时回退默认版本
+- 入站 / 出站 / 路由热更新：增删入站、出站（含首个 / 默认出站切换）及替换路由 balancer 通过 Xray API 生效，不重启内核；仅在 API 失败时回退重启
+- 在线切换 Xray 版本：默认自编译内核 `Go26.6.27`（二进制版本 `Go26.6.27-1`，含回移植修复），可切换上游版本（最低 `v26.4.25`）；切到上游前自动备份自编译内核，离线时回退默认版本
 - 管理脚本 `x-ui` 全菜单汉化，安装 / 更新地址全部指向本仓库
 - SQLite 启动调优：WAL、`synchronous=NORMAL`、`busy_timeout=10s`、`txlock=IMMEDIATE`，`cache_size` 按内存自动
 - 面板证书自动化：全新安装自动申请 IP 证书（Let's Encrypt，约 6 天有效，自动续期），支持 ZeroSSL（域名自动获取 EAB，无需手工申请）
@@ -397,7 +397,7 @@ curl -sk -b cookie.txt -X POST "$BASE/xui/API/node_sync/push"
 | `POST` | `"/importDB"` | 导入数据库 |
 | `POST` | `"/stopXrayService"` | 停止 Xray |
 | `POST` | `"/restartXrayService"` | 重启 Xray |
-| `POST` | `"/installXray/:version"` | 安装并切换到指定版本 Xray |
+| `POST` | `"/installXray/:version"` | 安装并切换到指定版本 Xray（`Go26.6.27` 为自编译内核） |
 | `POST` | `"/logs/:count"` | 获取面板 / Xray 日志 |
 
 ## 环境变量

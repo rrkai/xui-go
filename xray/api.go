@@ -97,6 +97,28 @@ func (x *XrayAPI) AddRule(ruleJSON []byte, shouldAppend bool) error {
 	return err
 }
 
+func (x *XrayAPI) SetRoutingConfig(routingJSON []byte) error {
+	if x.RoutingServiceClient == nil {
+		return common.NewError("routing api is not initialized")
+	}
+	ensureGeodataAssetPath()
+	rc := &conf.RouterConfig{}
+	if err := json.Unmarshal(routingJSON, rc); err != nil {
+		return err
+	}
+	built, err := rc.Build()
+	if err != nil {
+		logger.Debug("Failed to build routing config:", err)
+		return err
+	}
+	client := *x.RoutingServiceClient
+	_, err = client.AddRule(context.Background(), &routingcommand.AddRuleRequest{
+		Config:       serial.ToTypedMessage(built),
+		ShouldAppend: false,
+	})
+	return err
+}
+
 func (x *XrayAPI) DelRule(ruleTag string) error {
 	if x.RoutingServiceClient == nil {
 		return common.NewError("routing api is not initialized")

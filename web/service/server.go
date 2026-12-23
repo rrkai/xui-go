@@ -485,7 +485,88 @@ func (s *ServerService) downloadXRay(version string) (string, error) {
 	return fileName, nil
 }
 
+func copyBinaryFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	_ = os.Chmod(tmp, 0755)
+	return os.Rename(tmp, dst)
+}
+
+func (s *ServerService) backupCustomXray() error {
+	binaryPath := xray.GetBinaryPath()
+	version := xray.ReadBinaryVersion(binaryPath)
+	if !xray.IsCustomVersion(version) {
+		return nil
+	}
+	if err := copyBinaryFile(binaryPath, xray.GetCustomBackupPath()); err != nil {
+		return common.NewError("failed to back up custom xray:", err)
+	}
+	logger.Info("backed up custom xray binary:", version)
+	return nil
+}
+
+func (s *ServerService) switchToCustomXray() error {
+	binaryPath := xray.GetBinaryPath()
+	current := xray.ReadBinaryVersion(binaryPath)
+	if xray.IsCustomVersion(current) {
+		logger.Info("xray is already custom version:", current)
+		return nil
+	}
+	backupPath := xray.GetCustomBackupPath()
+	if info, err := os.Stat(backupPath); err != nil || info.Size() == 0 {
+		return common.NewError("custom xray binary backup not found")
+	}
+	if !xray.IsCustomVersion(xray.ReadBinaryVersion(backupPath)) {
+		return common.NewError("custom xray binary backup is invalid")
+	}
+	if err := s.StopXrayService(); err != nil {
+		logger.Warning("failed to stop xray before update:", err)
+	}
+	restarted := false
+	defer func() {
+		if restarted {
+			return
+		}
+		if err := s.xrayService.RestartXray(true); err != nil {
+			logger.Error("failed to restart xray after update error:", err)
+		}
+	}()
+	if err := copyBinaryFile(backupPath, binaryPath); err != nil {
+		return err
+	}
+	err := s.xrayService.RestartXray(true)
+	restarted = true
+	if err != nil {
+		logger.Error("start xray failed:", err)
+	}
+	return err
+}
+
 func (s *ServerService) UpdateXray(version string) error {
+	if xray.IsCustomVersion(version) {
+		return s.switchToCustomXray()
+	}
+	if err := s.backupCustomXray(); err != nil {
+		return err
+	}
+
 	// 1. Stop xray before doing anything
 	if err := s.StopXrayService(); err != nil {
 		logger.Warning("failed to stop xray before update:", err)

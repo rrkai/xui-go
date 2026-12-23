@@ -103,7 +103,4 @@ func (a *RoutingRuleController) replaceBalancerTag(c *gin.Context) {
 	}
 	err := a.routingRuleService.ReplaceBalancerTag(form.OldTag, form.NewTag)
 	jsonMsg(c, I18nWeb(c, "pages.routingRules.update"), err)
-	if err == nil {
-		a.xrayService.SetToNeedRestart()
-	}
 }

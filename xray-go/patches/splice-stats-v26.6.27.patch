@@ -1,0 +1,51 @@
+--- a/proxy/proxy.go
++++ b/proxy/proxy.go
+@@ -712,6 +712,8 @@
+ 	return conn, readCounter, writerCounter
+ }
+ 
++const maxSpliceSize = 1 << 20
++
+ // CopyRawConnIfExist use the most efficient copy method.
+ // - If caller don't want to turn on splice, do not pass in both reader conn and writer conn
+ // - writer are from *transport.Link
+@@ -757,20 +759,26 @@
+ 			if inTimer != nil {
+ 				inTimer.SetTimeout(24 * time.Hour)
+ 			}
+-			w, err := tc.ReadFrom(readerConn)
+-			if readCounter != nil {
+-				readCounter.Add(w) // outbound stats
+-			}
+-			if writeCounter != nil {
+-				writeCounter.Add(w) // inbound stats
+-			}
+-			if statWriter != nil {
+-				statWriter.Counter.Add(w) // user stats
+-			}
+-			if err != nil && errors.Cause(err) != io.EOF {
+-				return err
++			// splice in chunks so stats move during the transfer, not only when it ends.
++			// net.TCPConn.ReadFrom still splices through an *io.LimitedReader.
++			for {
++				w, err := tc.ReadFrom(&io.LimitedReader{R: readerConn, N: maxSpliceSize})
++				if readCounter != nil {
++					readCounter.Add(w) // outbound stats
++				}
++				if writeCounter != nil {
++					writeCounter.Add(w) // inbound stats
++				}
++				if statWriter != nil {
++					statWriter.Counter.Add(w) // user stats
++				}
++				if err != nil && errors.Cause(err) != io.EOF {
++					return err
++				}
++				if err != nil || w < maxSpliceSize {
++					return nil
++				}
+ 			}
+-			return nil
+ 		}
+ 		buffer, err := reader.ReadMultiBuffer()
+ 		if !buffer.IsEmpty() {

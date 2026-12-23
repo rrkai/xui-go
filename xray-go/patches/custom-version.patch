@@ -1,0 +1,23 @@
+diff --git a/core/core.go b/core/core.go
+--- a/core/core.go
++++ b/core/core.go
+@@ -23,6 +23,9 @@
+ 	Version_z byte = 27
+ )
+ 
++// CustomVersion names this patched build as Go<upstream>-<release>.
++const CustomVersion = "Go26.6.27-1"
++
+ var (
+ 	build    = "Custom"
+ 	codename = "Xray, Penetrates Everything."
+@@ -60,6 +63,9 @@
+ // Version returns Xray's version as a string, in the form of "x.y.z" where x, y and z are numbers.
+ // ".z" part may be omitted in regular releases.
+ func Version() string {
++	if CustomVersion != "" {
++		return CustomVersion
++	}
+ 	return fmt.Sprintf("%v.%v.%v", Version_x, Version_y, Version_z)
+ }
+ 

@@ -1,0 +1,28 @@
+From 900fb489636b89cb83a7f95c2793b08757f2b0bb Mon Sep 17 00:00:00 2001
+From: Roman Rublev <dev@rmnrblv.com>
+Date: Mon, 21 Dec 2026 05:39:41 +0300
+Subject: [PATCH] Shadowsocks proxy: Fix panic on oversized UDP packet (#7600)
+
+Fixes https://github.com/XTLS/Xray-core/issues/2252 and https://github.com/XTLS/Xray-core/issues/4074
+
+---------
+
+Co-authored-by: Fangliding <Fangliding.fshxy@outlook.com>
+---
+ proxy/shadowsocks/config.go | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/proxy/shadowsocks/config.go b/proxy/shadowsocks/config.go
+index cc5d28797925..5969ab1dfd6c 100644
+--- a/proxy/shadowsocks/config.go
++++ b/proxy/shadowsocks/config.go
+@@ -167,6 +167,9 @@ func (c *AEADCipher) EncodePacket(key []byte, b *buf.Buffer) error {
+ 	payloadLen := b.Len()
+ 	auth := c.createAuthenticator(key, b.BytesTo(ivLen))
+ 
++	if b.Available() < int32(auth.Overhead()) {
++		return errors.New("insufficient buffer space for AEAD tag")
++	}
+ 	b.Extend(int32(auth.Overhead()))
+ 	_, err := auth.Seal(b.BytesTo(ivLen), b.BytesRange(ivLen, payloadLen))
+ 	return err

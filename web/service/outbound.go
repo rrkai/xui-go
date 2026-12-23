@@ -63,10 +63,6 @@ func (s *OutboundService) AddOutbound(outbound *model.Outbound) (*model.Outbound
 	}
 
 	db := database.GetDB()
-	var count int64
-	if err := db.Model(model.Outbound{}).Count(&count).Error; err != nil {
-		return outbound, false, err
-	}
 	var maxSort int
 	db.Model(model.Outbound{}).Select("COALESCE(MAX(sort), -1)").Scan(&maxSort)
 	outbound.Sort = maxSort + 1
@@ -88,12 +84,6 @@ func (s *OutboundService) AddOutbound(outbound *model.Outbound) (*model.Outbound
 			err1 = s.xrayApi.AddOutbound(outboundJson)
 			if err1 == nil {
 				logger.Debug("New outbound added by api:", outbound.Tag)
-				// Xray takes its default route from the first outbound loaded
-				// at startup; an API-added outbound never becomes the default.
-				if count == 0 {
-					logger.Info("first outbound added while xray is running, restarting xray to activate the default route")
-					needRestart = true
-				}
 			} else {
 				logger.Debug("Unable to add outbound by api:", err1)
 				needRestart = true
@@ -103,6 +93,14 @@ func (s *OutboundService) AddOutbound(outbound *model.Outbound) (*model.Outbound
 	}
 
 	return outbound, needRestart, nil
+}
+
+func (s *OutboundService) promoteOutboundDefault(outbound *model.Outbound, payload []byte) error {
+	logger.Debug("Promoting outbound as default by api:", outbound.Tag)
+	if err := s.xrayApi.DelOutbound(outbound.Tag); err != nil {
+		return err
+	}
+	return s.xrayApi.AddOutbound(payload)
 }
 
 func (s *OutboundService) DelOutbound(id int) (bool, error) {
@@ -120,10 +118,22 @@ func (s *OutboundService) DelOutbound(id int) (bool, error) {
 		if err1 == nil {
 			logger.Debug("Outbound deleted by api:", outbound.Tag)
 			if wasFirst {
-				// The removed handler was Xray's default outbound. Restart so
-				// the next configured outbound becomes the default.
-				logger.Info("default outbound deleted while xray is running, restarting xray")
-				needRestart = true
+				var next model.Outbound
+				nextErr := db.Model(model.Outbound{}).Where("id != ?", outbound.Id).
+					Order("sort asc, id asc").First(&next).Error
+				if nextErr != nil && !database.IsNotFound(nextErr) {
+					logger.Warning("Unable to find next outbound for default promotion:", nextErr)
+					needRestart = true
+				} else if nextErr == nil {
+					nextJson, marshalErr := json.MarshalIndent(next.GenXrayOutboundConfig(), "", "  ")
+					if marshalErr != nil {
+						logger.Warning("Unable to marshal outbound config for default promotion:", next.Tag, " ", marshalErr)
+						needRestart = true
+					} else if err1 = s.promoteOutboundDefault(&next, nextJson); err1 != nil {
+						logger.Warning("Unable to promote default outbound by api, falling back to restart:", next.Tag, " ", err1)
+						needRestart = true
+					}
+				}
 			}
 		} else {
 			logger.Debug("Unable to delete outbound by api:", err1)
@@ -184,6 +194,13 @@ func (s *OutboundService) UpdateOutbound(outbound *model.Outbound) (*model.Outbo
 			} else if err2 = s.xrayApi.DelOutbound(oldTag); err2 != nil {
 				logger.Debug("Unable to delete replaced outbound by api:", err2)
 				needRestart = true
+			} else if wasFirst {
+				// Removing the default handler clears Xray's default route;
+				// re-adding the new handler takes over as default.
+				if err2 = s.promoteOutboundDefault(oldOutbound, outboundJson); err2 != nil {
+					logger.Warning("Unable to promote updated default outbound by api, falling back to restart:", oldOutbound.Tag, " ", err2)
+					needRestart = true
+				}
 			}
 		} else {
 			if err2 = s.xrayApi.DelOutbound(oldTag); err2 != nil {
@@ -196,13 +213,6 @@ func (s *OutboundService) UpdateOutbound(outbound *model.Outbound) (*model.Outbo
 				}
 				needRestart = true
 			}
-		}
-		if wasFirst {
-			// Even when the new config was accepted, the removed handler was
-			// Xray's default route. A restart makes the first outbound in the
-			// database the default again.
-			logger.Info("default outbound updated while xray is running, restarting xray")
-			needRestart = true
 		}
 		s.xrayApi.Close()
 	}

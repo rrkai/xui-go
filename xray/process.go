@@ -25,6 +25,10 @@ func GetBinaryPath() string {
 	return config.GetBinFolderPath() + "/" + GetBinaryName()
 }
 
+func GetCustomBackupPath() string {
+	return GetBinaryPath() + ".custom"
+}
+
 func GetConfigPath() string {
 	return config.GetBinFolderPath() + "/config.json"
 }
@@ -124,19 +128,21 @@ func (p *process) refreshAPIAddr() {
 	p.apiAddr = p.config.API.Listen
 }
 
-func (p *process) refreshVersion() {
-	cmd := exec.Command(GetBinaryPath(), "-version")
+func ReadBinaryVersion(binaryPath string) string {
+	cmd := exec.Command(binaryPath, "-version")
 	data, err := cmd.Output()
 	if err != nil {
-		p.version = "Unknown"
-	} else {
-		datas := bytes.Split(data, []byte(" "))
-		if len(datas) <= 1 {
-			p.version = "Unknown"
-		} else {
-			p.version = string(datas[1])
-		}
+		return "Unknown"
 	}
+	datas := bytes.Split(data, []byte(" "))
+	if len(datas) <= 1 {
+		return "Unknown"
+	}
+	return string(datas[1])
+}
+
+func (p *process) refreshVersion() {
+	p.version = ReadBinaryVersion(GetBinaryPath())
 }
 
 func (p *process) Start() (err error) {

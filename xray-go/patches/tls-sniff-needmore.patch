@@ -1,0 +1,72 @@
+From 57134e757ca2fcf3ab1289bf1dd6909d03d07443 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E9=A3=8E=E6=89=87=E6=BB=91=E7=BF=94=E7=BF=BC?=
+ <Fangliding.fshxy@outlook.com>
+Date: Tue, 8 Dec 2026 03:28:12 +0800
+Subject: [PATCH] Sniffing: Return ErrProtoNeedMoreData on incomplete TLS
+ Client Hello due to MTU (Xray's TLS fragment is not supported yet) (#7544)
+
+https://github.com/XTLS/Xray-core/pull/7544#issuecomment-7494271228
+
+Fixes https://github.com/XTLS/Xray-core/issues/7286#issuecomment-6496321197
+---
+ common/protocol/tls/sniff.go | 31 ++++++++++++++++++++++++++-----
+ 1 file changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/common/protocol/tls/sniff.go b/common/protocol/tls/sniff.go
+index 77c0abe2f6fc..5b5b6520db7f 100644
+--- a/common/protocol/tls/sniff.go
++++ b/common/protocol/tls/sniff.go
+@@ -26,7 +26,14 @@ var (
+ )
+ 
+ func IsValidTLSVersion(major, minor byte) bool {
+-	return major == 3
++	if major != 3 {
++		return false
++	}
++	// 1 = TLS 1.0, 4 = TLS 1.3
++	if minor < 1 || minor > 4 {
++		return false
++	}
++	return true
+ }
+ 
+ // ReadClientHello returns server name (if any) from TLS client hello message.
+@@ -133,19 +140,33 @@ func ReadClientHello(data []byte, h *SniffHeader) error {
+ }
+ 
+ func SniffTLS(b []byte) (*SniffHeader, error) {
+-	if len(b) < 5 {
++	if len(b) < 11 {
+ 		return nil, common.ErrNoClue
+ 	}
+-
+-	if b[0] != 0x16 /* TLS Handshake */ {
++	// Record type: Handshake
++	if b[0] != 0x16 {
+ 		return nil, errNotTLS
+ 	}
++	// Record version
+ 	if !IsValidTLSVersion(b[1], b[2]) {
+ 		return nil, errNotTLS
+ 	}
++	// Message type: ClientHello
++	if b[5] != 0x01 {
++		return nil, errNotClientHello
++	}
++	// Handshake version
++	if !IsValidTLSVersion(b[9], b[10]) {
++		return nil, errNotTLS
++	}
+ 	headerLen := int(binary.BigEndian.Uint16(b[3:5]))
++	// TLS maximum record length
++	if headerLen > 16384 {
++		return nil, errNotTLS
++	}
++	// In rare cases, the record might still be incomplete after 2 read operations
+ 	if 5+headerLen > len(b) {
+-		return nil, common.ErrNoClue
++		return nil, protocol.ErrProtoNeedMoreData
+ 	}
+ 
+ 	h := &SniffHeader{}

@@ -1,0 +1,58 @@
+From 64fada32b5b9e6ae064a038fa0e4e2b766499bd5 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E9=A3=8E=E6=89=87=E6=BB=91=E7=BF=94=E7=BF=BC?=
+ <Fangliding.fshxy@outlook.com>
+Date: Sat, 11 Jul 2026 05:03:35 +0800
+Subject: [PATCH] TLS client: Pinning CA must have `serverName` (or
+ higher-priority `verifyPeerCertByName` or outbound's `address`) for
+ `pinnedPeerCertSha256` (#6472)
+
+Fixes https://github.com/XTLS/Xray-core/security/advisories/GHSA-5wf9-h793-w73c
+---
+ transport/internet/grpc/dial.go       | 5 +----
+ transport/internet/hysteria/dialer.go | 2 +-
+ transport/internet/tls/config.go      | 3 +++
+ 3 files changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/transport/internet/grpc/dial.go b/transport/internet/grpc/dial.go
+index 4883f30aba2c..a54d7c02f877 100644
+--- a/transport/internet/grpc/dial.go
++++ b/transport/internet/grpc/dial.go
+@@ -136,10 +136,7 @@ func getGrpcClient(ctx context.Context, dest net.Destination, streamSettings *in
+ 				}
+ 
+ 				if tlsConfig != nil {
+-					config := tlsConfig.GetTLSConfig()
+-					if config.ServerName == "" && address.Family().IsDomain() {
+-						config.ServerName = address.Domain()
+-					}
++					config := tlsConfig.GetTLSConfig(tls.WithDestination(dest))
+ 					if fingerprint := tls.GetFingerprint(tlsConfig.Fingerprint); fingerprint != nil {
+ 						return tls.UClient(c, config, fingerprint), nil
+ 					} else { // Fallback to normal gRPC TLS
+diff --git a/transport/internet/hysteria/dialer.go b/transport/internet/hysteria/dialer.go
+index a928cac72903..ed7dd4b2ccf3 100644
+--- a/transport/internet/hysteria/dialer.go
++++ b/transport/internet/hysteria/dialer.go
+@@ -345,7 +345,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
+ 			c = &client{
+ 				dest:           dest,
+ 				config:         streamSettings.ProtocolSettings.(*Config),
+-				tlsConfig:      tlsConfig.GetTLSConfig(),
++				tlsConfig:      tlsConfig.GetTLSConfig(tls.WithDestination(dest)),
+ 				socketConfig:   streamSettings.SocketSettings,
+ 				udpmaskManager: streamSettings.UdpmaskManager,
+ 				quicParams:     streamSettings.QuicParams,
+diff --git a/transport/internet/tls/config.go b/transport/internet/tls/config.go
+index ec5659a0c1bc..9038cd281ff2 100644
+--- a/transport/internet/tls/config.go
++++ b/transport/internet/tls/config.go
+@@ -331,6 +331,9 @@ func (r *RandCarrier) verifyPeerCert(rawCerts [][]byte, verifiedChains [][]*x509
+ 	}
+ 
+ 	if verifyResult == foundCA { // if found CA, we need to verify here
++		if len(r.Config.ServerName) == 0 {
++			return errors.New("Pinning CA needs a valid ServerName")
++		}
+ 		opts := x509.VerifyOptions{
+ 			Roots:         CAs,
+ 			CurrentTime:   time.Now(),

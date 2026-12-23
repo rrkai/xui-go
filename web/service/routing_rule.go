@@ -317,42 +317,215 @@ func (s *RoutingRuleService) saveAllRulesLocked(rules []*model.RoutingRule) (boo
 	return needRestart, nil
 }
 
+func balancerTagsFromRouting(routing map[string]json.RawMessage) map[string]bool {
+	tags := make(map[string]bool)
+	raw, ok := routing["balancers"]
+	if !ok || len(raw) == 0 || string(raw) == "null" {
+		return tags
+	}
+	var balancers []json.RawMessage
+	if err := json.Unmarshal(raw, &balancers); err != nil {
+		return tags
+	}
+	for _, item := range balancers {
+		var shape struct {
+			Tag string `json:"tag"`
+		}
+		if json.Unmarshal(item, &shape) == nil && shape.Tag != "" {
+			tags[shape.Tag] = true
+		}
+	}
+	return tags
+}
+
 func (s *RoutingRuleService) ReplaceBalancerTag(oldTag, newTag string) error {
+	if oldTag == "" || newTag == "" || oldTag == newTag {
+		return nil
+	}
 	routingRuleMu.Lock()
 	defer routingRuleMu.Unlock()
+
 	rules, err := s.GetAllRules()
 	if err != nil {
 		return err
 	}
-	db := database.GetDB()
-	changed := false
+	changedRules := make([]*model.RoutingRule, 0)
 	for _, r := range rules {
-		var raw map[string]interface{}
+		var raw map[string]json.RawMessage
 		if json.Unmarshal([]byte(r.RawJson), &raw) != nil {
 			continue
 		}
-		bt, _ := raw["balancerTag"].(string)
-		if bt != oldTag {
+		var bt string
+		if b, ok := raw["balancerTag"]; !ok || json.Unmarshal(b, &bt) != nil || bt != oldTag {
 			continue
 		}
-		raw["balancerTag"] = newTag
-		newRaw, _ := json.Marshal(raw)
-		r.RawJson = string(newRaw)
-		if err := db.Save(r).Error; err != nil {
+		tagRaw, err := json.Marshal(newTag)
+		if err != nil {
 			return err
 		}
-		(&SyncStateService{}).Touch(SyncKindRule, r.Tag, false)
-		changed = true
+		raw["balancerTag"] = tagRaw
+		newRaw, err := json.Marshal(raw)
+		if err != nil {
+			return err
+		}
+		r.RawJson = string(newRaw)
+		changedRules = append(changedRules, r)
 	}
-	if !changed {
+	if len(changedRules) == 0 {
 		return nil
 	}
-	needRestart, err := s.reloadRoutingRulesLocked()
+
+	templateConfig, err := s.settingService.GetXrayConfigTemplate()
 	if err != nil {
 		return err
 	}
-	if needRestart {
+	var template map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(templateConfig), &template); err != nil {
+		return err
+	}
+	routing := make(map[string]json.RawMessage)
+	if raw, ok := template["routing"]; ok && len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &routing); err != nil {
+			return err
+		}
+	}
+	var balancers []json.RawMessage
+	if raw, ok := routing["balancers"]; ok && len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &balancers); err != nil {
+			return err
+		}
+	}
+	oldIdx := -1
+	newExists := false
+	for i, item := range balancers {
+		var shape struct {
+			Tag string `json:"tag"`
+		}
+		if json.Unmarshal(item, &shape) != nil {
+			continue
+		}
+		if shape.Tag == oldTag {
+			oldIdx = i
+		}
+		if shape.Tag == newTag {
+			newExists = true
+		}
+	}
+	templateChanged := false
+	var newTemplate []byte
+	if oldIdx >= 0 {
+		if newExists {
+			return common.NewError("balancer tag already exists:", newTag)
+		}
+		var bm map[string]json.RawMessage
+		if err := json.Unmarshal(balancers[oldIdx], &bm); err != nil {
+			return err
+		}
+		tagRaw, err := json.Marshal(newTag)
+		if err != nil {
+			return err
+		}
+		bm["tag"] = tagRaw
+		updated, err := json.Marshal(bm)
+		if err != nil {
+			return err
+		}
+		balancers[oldIdx] = updated
+		balancersRaw, err := json.Marshal(balancers)
+		if err != nil {
+			return err
+		}
+		routing["balancers"] = balancersRaw
+		routingRaw, err := json.Marshal(routing)
+		if err != nil {
+			return err
+		}
+		template["routing"] = routingRaw
+		newTemplate, err = json.MarshalIndent(template, "", "  ")
+		if err != nil {
+			return err
+		}
+		xrayCfg := &xray.Config{}
+		if err := json.Unmarshal(newTemplate, xrayCfg); err != nil {
+			return common.NewError("xray template config invalid:", err)
+		}
+		if err := xray.CheckTemplateForCore(newTemplate); err != nil {
+			return err
+		}
+		templateChanged = true
+	} else if !newExists {
+		return common.NewError("balancer not found:", oldTag)
+	}
+
+	ruleJSONs := make([][]byte, 0, len(rules))
+	ruleObjs := make([]interface{}, 0, len(rules))
+	for _, r := range rules {
+		ruleJSON, err := r.RuleJSON()
+		if err != nil {
+			return err
+		}
+		ruleJSONs = append(ruleJSONs, ruleJSON)
+		var obj interface{}
+		if err := json.Unmarshal(ruleJSON, &obj); err != nil {
+			return err
+		}
+		ruleObjs = append(ruleObjs, obj)
+	}
+	if err := xray.ValidateRoutingRules(ruleJSONs, balancerTagsFromRouting(routing)); err != nil {
+		return err
+	}
+
+	rulesRaw, err := json.Marshal(ruleObjs)
+	if err != nil {
+		return err
+	}
+	routing["rules"] = rulesRaw
+	routingJSON, err := json.Marshal(routing)
+	if err != nil {
+		return err
+	}
+
+	if p != nil && p.IsRunning() {
+		if err := s.xrayApi.Init(p.GetAPIAddr()); err != nil {
+			isNeedXrayRestart.Store(true)
+			return err
+		}
+		defer s.xrayApi.Close()
+		if err := s.xrayApi.SetRoutingConfig(routingJSON); err != nil {
+			logger.Warning("Unable to replace routing config by api, falling back to restart:", err)
+			isNeedXrayRestart.Store(true)
+			return err
+		}
+	}
+
+	db := database.GetDB()
+	err = db.Transaction(func(tx *gorm.DB) error {
+		for _, r := range changedRules {
+			if err := tx.Save(r).Error; err != nil {
+				return err
+			}
+		}
+		if !templateChanged {
+			return nil
+		}
+		setting := &model.Setting{}
+		err := tx.Model(model.Setting{}).Where("key = ?", "xrayTemplateConfig").First(setting).Error
+		if database.IsNotFound(err) {
+			return tx.Create(&model.Setting{Key: "xrayTemplateConfig", Value: string(newTemplate)}).Error
+		}
+		if err != nil {
+			return err
+		}
+		setting.Value = string(newTemplate)
+		return tx.Save(setting).Error
+	})
+	if err != nil {
 		isNeedXrayRestart.Store(true)
+		return err
+	}
+	stateService := &SyncStateService{}
+	for _, r := range changedRules {
+		stateService.Touch(SyncKindRule, r.Tag, false)
 	}
 	return nil
 }
