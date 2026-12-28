@@ -55,7 +55,12 @@ var (
 	autoSyncAttemptMu sync.Mutex
 	autoSyncAttemptAt = map[int]int64{}
 
-	autoSyncIntervals = map[int]bool{5: true, 10: true, 30: true, 60: true, 1440: true}
+	trafficSyncMu        sync.Mutex
+	trafficSyncAttemptMu sync.Mutex
+	trafficSyncAttemptAt = map[int]int64{}
+
+	autoSyncIntervals    = map[int]bool{5: true, 10: true, 30: true, 60: true, 1440: true}
+	trafficSyncIntervals = map[int]bool{1: true, 5: true, 10: true, 30: true, 60: true, 1440: true}
 )
 
 type SyncPanelInfo struct {
@@ -81,6 +86,7 @@ type SyncNodeView struct {
 	Sort         int    `json:"sort"`
 	Passive      bool   `json:"passive"`
 	Ready        bool   `json:"ready"`
+	Overwrite    bool   `json:"overwrite"`
 	LastSync     int64  `json:"lastSync"`
 	LastSyncText string `json:"lastSyncText"`
 	CreatedAt    int64  `json:"createdAt"`
@@ -162,12 +168,14 @@ type SyncApplyResult struct {
 	RuleChanges     SyncKindCount `json:"ruleChanges"`
 	HotReload       bool          `json:"hotReload"`
 	Warnings        []string      `json:"warnings"`
+	RulesStored     bool          `json:"-"`
 }
 
 type SyncPeerResult struct {
 	Id               int           `json:"id"`
 	Remark           string        `json:"remark"`
 	Success          bool          `json:"success"`
+	Overwrite        bool          `json:"overwrite"`
 	Message          string        `json:"message,omitempty"`
 	Inbounds         SyncKindCount `json:"inbounds"`
 	Outbounds        SyncKindCount `json:"outbounds"`
@@ -353,7 +361,7 @@ func (s *NodeSyncService) PanelInfo() (*SyncPanelInfo, error) {
 func (s *NodeSyncService) ListNodes() ([]*SyncNodeView, error) {
 	nodes := make([]*model.SyncNode, 0, 8)
 	err := database.GetDB().
-		Select("id", "remark", "peer_title", "address", "username", "peer_id", "sort", "passive", "ready", "last_sync", "created_at").
+		Select("id", "remark", "peer_title", "address", "username", "peer_id", "sort", "passive", "ready", "overwrite", "last_sync", "created_at").
 		Order("sort asc, id asc").Find(&nodes).Error
 	if err != nil && err != gorm.ErrRecordNotFound {
 		return nil, err
@@ -370,6 +378,7 @@ func (s *NodeSyncService) ListNodes() ([]*SyncNodeView, error) {
 			Sort:         node.Sort,
 			Passive:      node.Passive,
 			Ready:        node.Ready,
+			Overwrite:    node.Overwrite,
 			LastSync:     node.LastSync,
 			LastSyncText: formatPanelTime(node.LastSync),
 			CreatedAt:    node.CreatedAt,
@@ -594,7 +603,7 @@ func (s *NodeSyncService) nextSort() int {
 	return maxSort + 1
 }
 
-func (s *NodeSyncService) AddNode(remark, address, username, password string) (*model.SyncNode, error) {
+func (s *NodeSyncService) AddNode(remark, address, username, password string, overwrite bool) (*model.SyncNode, error) {
 	address = strings.TrimSpace(address)
 	username = strings.TrimSpace(username)
 	if address == "" || username == "" || password == "" {
@@ -644,22 +653,30 @@ func (s *NodeSyncService) AddNode(remark, address, username, password string) (*
 		Password:  encrypted,
 		PeerId:    info.PanelId,
 		Sort:      s.nextSort(),
+		Overwrite: overwrite,
 		CreatedAt: time.Now().Unix(),
 	}
 	if err := database.GetDB().Create(node).Error; err != nil {
 		return nil, err
 	}
 	database.GetDB().Where("panel_id = ?", node.PeerId).Delete(&model.SyncLineNode{})
-	s.addSyncLog(node.Id, "info", "已添加对端："+syncNodeName(node))
+	if overwrite {
+		s.addSyncLog(node.Id, "info", "已添加对端："+syncNodeName(node)+"（首次同步将用本面板覆盖对端数据）")
+	} else {
+		s.addSyncLog(node.Id, "info", "已添加对端："+syncNodeName(node))
+	}
 	return node, nil
 }
 
-func (s *NodeSyncService) UpdateNode(id int, remark, address, username, password string) (*model.SyncNode, error) {
+func (s *NodeSyncService) UpdateNode(id int, remark, address, username, password string, overwrite *bool) (*model.SyncNode, error) {
 	node, err := s.loadNode(id)
 	if err != nil {
 		return nil, err
 	}
 	node.Remark = strings.TrimSpace(remark)
+	if overwrite != nil {
+		node.Overwrite = *overwrite
+	}
 	address = strings.TrimRight(strings.TrimSpace(address), "/")
 	username = strings.TrimSpace(username)
 
@@ -754,6 +771,9 @@ func (s *NodeSyncService) DeleteNode(id int) (string, error) {
 	autoSyncAttemptMu.Lock()
 	delete(autoSyncAttemptAt, id)
 	autoSyncAttemptMu.Unlock()
+	trafficSyncAttemptMu.Lock()
+	delete(trafficSyncAttemptAt, id)
+	trafficSyncAttemptMu.Unlock()
 	s.normalizeSort()
 	var activeCount int64
 	if err := database.GetDB().Model(&model.SyncNode{}).Where("passive = ?", false).Count(&activeCount).Error; err == nil && activeCount == 0 {
@@ -1117,6 +1137,7 @@ func (s *NodeSyncService) SyncNodes(id int) (*SyncBatchResult, error) {
 			result.Failed++
 		} else {
 			item.Success = true
+			item.Overwrite = applied.Overwrite
 			item.Inbounds = applied.Inbounds
 			item.Outbounds = applied.Outbounds
 			item.RoutingRules = applied.RoutingRules
@@ -1182,10 +1203,19 @@ func (s *NodeSyncService) syncPeerOnce(id int) (*SyncPeerResult, error) {
 		return nil, err
 	}
 	level := "info"
-	lines := []string{
-		fmt.Sprintf("同步完成（对端：%s）", syncNodeName(node)),
-		"本端应用：" + syncAppliedText(result.LocalChanged, result.Inbounds, result.Outbounds, result.RoutingRules, result.HotReload),
-		"对端应用：" + syncAppliedText(result.PeerChanged, result.PeerInbounds, result.PeerOutbounds, result.PeerRoutingRules, result.PeerHotReload),
+	lines := []string{}
+	if result.Overwrite {
+		lines = append(lines,
+			fmt.Sprintf("同步完成（覆盖模式，对端：%s）", syncNodeName(node)),
+			"本端：保持不变；已用本面板数据覆盖对端并重置同步基线",
+			"对端应用："+syncAppliedText(result.PeerChanged, result.PeerInbounds, result.PeerOutbounds, result.PeerRoutingRules, result.PeerHotReload),
+		)
+	} else {
+		lines = append(lines,
+			fmt.Sprintf("同步完成（对端：%s）", syncNodeName(node)),
+			"本端应用："+syncAppliedText(result.LocalChanged, result.Inbounds, result.Outbounds, result.RoutingRules, result.HotReload),
+			"对端应用："+syncAppliedText(result.PeerChanged, result.PeerInbounds, result.PeerOutbounds, result.PeerRoutingRules, result.PeerHotReload),
+		)
 	}
 	if len(result.Warnings) > 0 {
 		level = "warn"
@@ -1196,21 +1226,21 @@ func (s *NodeSyncService) syncPeerOnce(id int) (*SyncPeerResult, error) {
 	return result, nil
 }
 
-func (s *NodeSyncService) syncPeerRound(node *model.SyncNode) (*SyncPeerResult, error) {
+func (s *NodeSyncService) connectSyncPeer(node *model.SyncNode) (*panelClient, *SyncPanelInfo, error) {
 	password, err := decryptSyncPassword(node.Password)
 	if err != nil {
-		return nil, common.NewError("节点密码解密失败，请重新编辑节点信息")
+		return nil, nil, common.NewError("节点密码解密失败，请重新编辑节点信息")
 	}
 	client, err := newPanelClient(node.Address, syncRequestTimeout)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := client.login(node.Username, password); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	info, err := client.info()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	localMeta := panelTimeNow()
 	if kind, verifyErr := verifyPeerMeta(info, localMeta); verifyErr != nil {
@@ -1218,12 +1248,23 @@ func (s *NodeSyncService) syncPeerRound(node *model.SyncNode) (*SyncPeerResult, 
 			node.Ready = false
 			database.GetDB().Save(node)
 		}
-		return nil, verifyErr
+		return nil, nil, verifyErr
 	}
 	if info.PanelId != node.PeerId {
 		node.Ready = false
 		database.GetDB().Save(node)
-		return nil, common.NewError("对端面板标识与记录不一致，请删除后重新添加")
+		return nil, nil, common.NewError("对端面板标识与记录不一致，请删除后重新添加")
+	}
+	return client, info, nil
+}
+
+func (s *NodeSyncService) syncPeerRound(node *model.SyncNode) (*SyncPeerResult, error) {
+	client, info, err := s.connectSyncPeer(node)
+	if err != nil {
+		return nil, err
+	}
+	if node.Overwrite {
+		return s.overwritePeerRound(node, client, info)
 	}
 
 	remotePayload := &SyncPayload{}
@@ -1312,6 +1353,121 @@ func (s *NodeSyncService) syncPeerRound(node *model.SyncNode) (*SyncPeerResult, 
 	return result, nil
 }
 
+func syncApplyChangeTotal(result *SyncApplyResult) int {
+	if result == nil {
+		return 0
+	}
+	return result.InboundChanges.Added + result.InboundChanges.Updated + result.InboundChanges.Deleted +
+		result.OutboundChanges.Added + result.OutboundChanges.Updated + result.OutboundChanges.Deleted +
+		result.RuleChanges.Added + result.RuleChanges.Updated + result.RuleChanges.Deleted
+}
+
+// overwritePeerRound pushes the authoritative local dataset to the peer
+// without merging its old configuration. The peer replaces its data and both
+// sides reset their sync baseline to the pushed dataset.
+func (s *NodeSyncService) overwritePeerRound(node *model.SyncNode, client *panelClient, info *SyncPanelInfo) (*SyncPeerResult, error) {
+	localData, err := s.BuildLocalDataSet()
+	if err != nil {
+		return nil, err
+	}
+	localPanelId, err := s.settingService.GetPanelUUID()
+	if err != nil {
+		return nil, err
+	}
+	pushPayload := s.buildSyncPayload(localData, localPanelId)
+	remoteResult := &SyncApplyResult{}
+	if err := client.postJSON("/xui/node_sync/receive-overwrite", pushPayload, remoteResult); err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			return nil, common.NewError("对端版本不支持覆盖初始化，请把两端面板都升级到新版")
+		}
+		return nil, err
+	}
+	if title := strings.TrimSpace(info.Title); title != "" {
+		node.PeerTitle = title
+	}
+	peerChanges := syncApplyChangeTotal(remoteResult)
+	result := &SyncPeerResult{
+		Id:               node.Id,
+		Remark:           node.Remark,
+		Success:          true,
+		Overwrite:        true,
+		Changed:          peerChanges > 0,
+		PeerChanged:      peerChanges > 0,
+		PeerInbounds:     remoteResult.InboundChanges,
+		PeerOutbounds:    remoteResult.OutboundChanges,
+		PeerRoutingRules: remoteResult.RuleChanges,
+		HotReload:        true,
+		PeerHotReload:    remoteResult.HotReload,
+		Warnings:         remoteResult.Warnings,
+	}
+	node.BaseData = marshalSyncDataSet(localData)
+	node.Overwrite = false
+	node.LastSync = time.Now().Unix()
+	if err := database.GetDB().Save(node).Error; err != nil {
+		return nil, err
+	}
+	result.LastSync = node.LastSync
+	result.LastSyncText = formatPanelTime(node.LastSync)
+	autoSyncAttemptMu.Lock()
+	autoSyncAttemptAt[node.Id] = node.LastSync
+	autoSyncAttemptMu.Unlock()
+	return result, nil
+}
+
+// OverwriteNode force-replaces a peer's configuration with the local dataset
+// and resets the shared sync baseline. It is available as a manual action.
+func (s *NodeSyncService) OverwriteNode(id int) (*SyncPeerResult, error) {
+	for attempt := 0; ; attempt++ {
+		result, err := s.overwritePeerOnce(id)
+		if err == nil || attempt >= 20 || !strings.Contains(err.Error(), "正在同步中") {
+			return result, err
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func (s *NodeSyncService) overwritePeerOnce(id int) (*SyncPeerResult, error) {
+	if !syncOperationMu.TryLock() {
+		return nil, common.NewError("正在同步中，请稍后再试")
+	}
+	defer syncOperationMu.Unlock()
+
+	node, err := s.loadNode(id)
+	if err != nil {
+		return nil, err
+	}
+	if node.Passive {
+		return nil, common.NewError("上级对端不能主动覆盖")
+	}
+	if !node.Ready || node.PeerId == "" {
+		return nil, common.NewError("请先检查对端后再覆盖")
+	}
+	start := time.Now()
+	client, info, err := s.connectSyncPeer(node)
+	if err != nil {
+		s.addSyncLog(node.Id, "error", fmt.Sprintf("覆盖失败（对端：%s）：%v", syncNodeName(node), err))
+		return nil, err
+	}
+	result, err := s.overwritePeerRound(node, client, info)
+	if err != nil {
+		s.addSyncLog(node.Id, "error", fmt.Sprintf("覆盖失败（对端：%s）：%v", syncNodeName(node), err))
+		return nil, err
+	}
+	level := "info"
+	lines := []string{
+		fmt.Sprintf("覆盖对端完成（对端：%s）", syncNodeName(node)),
+		"已用本面板数据替换对端并重置同步基线",
+		"对端应用：" + syncAppliedText(result.PeerChanged, result.PeerInbounds, result.PeerOutbounds, result.PeerRoutingRules, result.PeerHotReload),
+	}
+	if len(result.Warnings) > 0 {
+		level = "warn"
+		lines = append(lines, "警告："+strings.Join(result.Warnings, "；"))
+	}
+	lines = append(lines, "耗时："+time.Since(start).Round(10*time.Millisecond).String())
+	s.addSyncLog(node.Id, level, strings.Join(lines, "\n"))
+	return result, nil
+}
+
 // ReceiveMerge handles a push from a peer: it merges the incoming merged view
 // against its own base and local data, applies the result and records the peer
 // as a passive node when it is seen for the first time.
@@ -1347,32 +1503,7 @@ func (s *NodeSyncService) ReceiveMerge(payload *SyncPayload) (*SyncApplyResult, 
 		return nil, verifyErr
 	}
 
-	node := &model.SyncNode{}
-	err = database.GetDB().Where("peer_id = ?", payload.PanelId).First(node).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		node = &model.SyncNode{
-			Remark:    syncPassiveRemark(payload),
-			PeerTitle: strings.TrimSpace(payload.Title),
-			Address:   sanitizeSyncAddress(payload.Address),
-			PeerId:    payload.PanelId,
-			Sort:      s.nextSort(),
-			Passive:   true,
-			Ready:     true,
-			CreatedAt: time.Now().Unix(),
-		}
-		if err := database.GetDB().Create(node).Error; err != nil {
-			return nil, err
-		}
-	} else if err != nil {
-		return nil, err
-	} else {
-		if title := strings.TrimSpace(payload.Title); title != "" {
-			node.PeerTitle = title
-		}
-		if strings.TrimSpace(node.Address) == "" {
-			node.Address = sanitizeSyncAddress(payload.Address)
-		}
-	}
+	node, err := s.ensurePassiveSyncNode(payload)
 	if err := mergeSyncDirectory(database.GetDB(), localPanelId, payload); err != nil {
 		logger.Warning("node sync: merge peer directory failed: ", err)
 	}
@@ -1417,6 +1548,133 @@ func (s *NodeSyncService) ReceiveMerge(payload *SyncPayload) (*SyncApplyResult, 
 		fmt.Sprintf("收到对端推送（%s）", syncNodeName(node)),
 		"变更：" + formatSyncKindSummary(result.InboundChanges, result.OutboundChanges, result.RuleChanges),
 		fmt.Sprintf("本端应用：%s；热加载：%s", syncChangedText(changed), syncReloadText(result.HotReload)),
+	}
+	if len(result.Warnings) > 0 {
+		level = "warn"
+		lines = append(lines, "警告："+strings.Join(result.Warnings, "；"))
+	}
+	s.addSyncLog(node.Id, level, strings.Join(lines, "\n"))
+	return result, nil
+}
+
+func (s *NodeSyncService) ensurePassiveSyncNode(payload *SyncPayload) (*model.SyncNode, error) {
+	node := &model.SyncNode{}
+	err := database.GetDB().Where("peer_id = ?", payload.PanelId).First(node).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		node = &model.SyncNode{
+			Remark:    syncPassiveRemark(payload),
+			PeerTitle: strings.TrimSpace(payload.Title),
+			Address:   sanitizeSyncAddress(payload.Address),
+			PeerId:    payload.PanelId,
+			Sort:      s.nextSort(),
+			Passive:   true,
+			Ready:     true,
+			CreatedAt: time.Now().Unix(),
+		}
+		if err := database.GetDB().Create(node).Error; err != nil {
+			return nil, err
+		}
+		return node, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if title := strings.TrimSpace(payload.Title); title != "" {
+		node.PeerTitle = title
+	}
+	if strings.TrimSpace(node.Address) == "" {
+		node.Address = sanitizeSyncAddress(payload.Address)
+	}
+	return node, nil
+}
+
+// ReceiveOverwrite initializes this panel from an upstream peer's authoritative
+// dataset. Peer old items and merge metadata are discarded instead of merged.
+func (s *NodeSyncService) ReceiveOverwrite(payload *SyncPayload) (*SyncApplyResult, error) {
+	if payload == nil {
+		return nil, common.NewError("同步数据为空")
+	}
+	if !syncOperationMu.TryLock() {
+		return nil, common.NewError("正在同步中，请稍后再试")
+	}
+	defer syncOperationMu.Unlock()
+
+	localPanelId, err := s.settingService.GetPanelUUID()
+	if err != nil {
+		return nil, err
+	}
+	if payload.PanelId == "" {
+		return nil, common.NewError("对端缺少面板标识，请升级对端")
+	}
+	if payload.PanelId == localPanelId {
+		return nil, common.NewError("不能与自身同步")
+	}
+	peerInfo := &SyncPanelInfo{
+		App:        payload.App,
+		Version:    payload.Version,
+		PanelId:    payload.PanelId,
+		Timezone:   payload.Timezone,
+		ZoneName:   payload.ZoneName,
+		ServerTime: payload.ServerTime,
+		UtcOffset:  payload.UtcOffset,
+	}
+	if _, verifyErr := verifyPeerMeta(peerInfo, panelTimeNow()); verifyErr != nil {
+		return nil, verifyErr
+	}
+
+	node, err := s.ensurePassiveSyncNode(payload)
+	if err != nil {
+		return nil, err
+	}
+	if err := mergeSyncDirectory(database.GetDB(), localPanelId, payload); err != nil {
+		logger.Warning("node sync: merge peer directory failed: ", err)
+	}
+
+	target := payload.dataset()
+	localData, err := s.BuildLocalDataSet()
+	if err != nil {
+		return nil, err
+	}
+	inboundChanges := countDataSetChange(localData, target, SyncKindInbound)
+	outboundChanges := countDataSetChange(localData, target, SyncKindOutbound)
+	ruleChanges := countDataSetChange(localData, target, SyncKindRule)
+	result := &SyncApplyResult{
+		Inbounds:        inboundChanges.Added + inboundChanges.Updated + inboundChanges.Deleted,
+		Outbounds:       outboundChanges.Added + outboundChanges.Updated + outboundChanges.Deleted,
+		RoutingRules:    ruleChanges.Added + ruleChanges.Updated + ruleChanges.Deleted,
+		InboundChanges:  inboundChanges,
+		OutboundChanges: outboundChanges,
+		RuleChanges:     ruleChanges,
+	}
+
+	changed := !datasetContentEqual(localData, target)
+	if changed {
+		applied, err := s.applyDataSet(target, firstUserId())
+		if err != nil {
+			return nil, err
+		}
+		if !applied.RulesStored {
+			return nil, common.NewError("对端路由规则写入失败，请检查对端日志后重试")
+		}
+		result.HotReload = applied.HotReload
+		result.Warnings = append(result.Warnings, applied.Warnings...)
+	} else {
+		result.HotReload = true
+	}
+	if err := (&SyncStateService{}).ReplaceAll(target.State); err != nil {
+		return nil, err
+	}
+	node.BaseData = marshalSyncDataSet(target)
+	node.LastSync = time.Now().Unix()
+	node.Overwrite = false
+	if err := database.GetDB().Save(node).Error; err != nil {
+		return nil, err
+	}
+	level := "info"
+	lines := []string{
+		fmt.Sprintf("收到对端覆盖初始化（%s）", syncNodeName(node)),
+		"变更：" + formatSyncKindSummary(result.InboundChanges, result.OutboundChanges, result.RuleChanges),
+		fmt.Sprintf("本端已按对端数据替换旧配置并重置同步基线；本端应用：%s；热加载：%s", syncChangedText(changed), syncReloadText(result.HotReload)),
 	}
 	if len(result.Warnings) > 0 {
 		level = "warn"
@@ -1857,6 +2115,7 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 	if needRestart {
 		(&XrayService{}).SetToNeedRestart()
 	}
+	result.RulesStored = rulesStored
 	result.HotReload = running && !needRestart
 	return result, nil
 }

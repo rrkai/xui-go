@@ -58,6 +58,31 @@ func (s *SyncStateService) touch(db *gorm.DB, kind, key string, deleted bool) er
 		kind, key, time.Now().UnixMilli(), deleted).Error
 }
 
+// ReplaceAll replaces all merge metadata with an authoritative dataset state,
+// used when a peer is initialized by overwriting its old data.
+func (s *SyncStateService) ReplaceAll(states map[string]SyncItemState) error {
+	tx := database.GetDB().Begin()
+	if tx.Error != nil {
+		return tx.Error
+	}
+	if err := tx.Exec("DELETE FROM sync_item_state").Error; err != nil {
+		tx.Rollback()
+		return err
+	}
+	for fullKey, state := range states {
+		kind, itemKey := splitSyncStateKey(fullKey)
+		if itemKey == "" {
+			continue
+		}
+		if err := tx.Exec(`INSERT INTO sync_item_state(kind, key, changed_at, deleted) VALUES(?, ?, ?, ?)`,
+			kind, itemKey, state.ChangedAt, state.Deleted).Error; err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit().Error
+}
+
 func (s *SyncStateService) LoadAll() (map[string]SyncItemState, error) {
 	type row struct {
 		Kind      string

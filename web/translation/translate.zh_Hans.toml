@@ -421,6 +421,23 @@
 "autoEvery30" = "每 30 分钟"
 "autoEvery60" = "每 60 分钟"
 "autoEvery1440" = "每 24 小时"
+"trafficSync" = "流量同步"
+"trafficSyncHint" = "主节点按间隔把已用流量计数推送给下游备节点，用于故障切换后保留用量"
+"trafficSave" = "保存流量同步"
+"trafficSavedToast" = "流量同步设置已保存"
+"trafficEvery1" = "每 1 分钟"
+"trafficEvery5" = "每 5 分钟"
+"trafficEvery10" = "每 10 分钟"
+"trafficEvery30" = "每 30 分钟"
+"trafficEvery60" = "每 60 分钟"
+"trafficEvery1440" = "每 24 小时"
+"overwriteLabel" = "用本面板覆盖对端数据"
+"overwriteHint" = "勾选后下一次同步将不合并对端旧数据，直接用本面板的入站、出站和路由替换对端，并重置同步基线"
+"overwriteNode" = "覆盖对端数据"
+"overwriteConfirm" = "将用本面板当前的入站、出站和路由直接覆盖对端，对端旧配置会被清空（已有客户端的本地流量计数按邮箱保留），并重置同步基线，不会合并对端数据。确定继续吗？"
+"overwriteDone" = "已用本面板覆盖对端并重置同步基线"
+"overwriteNoChange" = "对端已与本面板一致，同步基线已重置"
+"overwritePending" = "待覆盖"
 
 [pages.nodeSync.toasts]
 "added" = "添加对端"
@@ -429,6 +446,8 @@
 "moved" = "调整顺序"
 "synced" = "同步"
 "autoSync" = "自动同步"
+"trafficSync" = "流量同步"
+"overwritten" = "覆盖对端"
 
 [pages.outbounds]
 "finalRules" = "最终规则"

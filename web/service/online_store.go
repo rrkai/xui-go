@@ -239,7 +239,7 @@ func applyIpLimitMemoryChanges(updates []IpLimitClientUpdate, removeEmails []str
 }
 
 func (s *InboundService) syncIpLimitStore(updates []IpLimitClientUpdate, removeEmails []string) {
-	if !ipLimitFw.Supported() {
+	if ipLimitFw == nil || !ipLimitFw.Supported() {
 		return
 	}
 	applyIpLimitMemoryChanges(updates, removeEmails)

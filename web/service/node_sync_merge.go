@@ -366,6 +366,10 @@ func hashSyncContent(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func countDataSetChange(current, target *SyncDataSet, kind string) SyncKindCount {
+	return countKindChanges(buildSyncEntries(kind, target), buildSyncEntries(kind, current))
+}
+
 // liveSyncFingerprints returns tag -> content fingerprint for live items,
 // used to decide whether an apply is actually needed.
 func liveSyncFingerprints(kind string, data *SyncDataSet) map[string]string {

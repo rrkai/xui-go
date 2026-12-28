@@ -18,10 +18,11 @@ type NodeSyncController struct {
 }
 
 type syncNodeForm struct {
-	Remark   string `json:"remark" form:"remark"`
-	Address  string `json:"address" form:"address"`
-	Username string `json:"username" form:"username"`
-	Password string `json:"password" form:"password"`
+	Remark    string `json:"remark" form:"remark"`
+	Address   string `json:"address" form:"address"`
+	Username  string `json:"username" form:"username"`
+	Password  string `json:"password" form:"password"`
+	Overwrite *bool  `json:"overwrite" form:"overwrite"`
 }
 
 func NewNodeSyncController(g *gin.RouterGroup) *NodeSyncController {
@@ -41,11 +42,15 @@ func (a *NodeSyncController) initRouter(g *gin.RouterGroup) {
 	g.POST("/move/:id", a.moveNode)
 	g.POST("/sync", a.syncAll)
 	g.POST("/sync/:id", a.syncNode)
+	g.POST("/overwrite/:id", a.overwriteNode)
 	g.POST("/auto", a.saveAuto)
+	g.POST("/traffic-config", a.saveTrafficConfig)
 
 	g.GET("/info", a.remoteInfo)
 	g.GET("/export", a.exportData)
 	g.POST("/receive-merge", a.receiveMerge)
+	g.POST("/receive-traffic", a.receiveTraffic)
+	g.POST("/receive-overwrite", a.receiveOverwrite)
 	g.POST("/timezone/apply", a.applyTimezone)
 	g.POST("/align-time/:id", a.alignTime)
 	g.GET("/logs/:id", a.nodeLogs)
@@ -56,7 +61,6 @@ func (a *NodeSyncController) initRouter(g *gin.RouterGroup) {
 	g.POST("/push", a.syncAll)
 	g.POST("/push/:id", a.syncNode)
 	g.POST("/merge/:id", a.legacyEndpoint)
-	g.POST("/overwrite/:id", a.legacyEndpoint)
 	g.POST("/receive-init", a.legacyEndpoint)
 	g.POST("/receive-apply", a.legacyEndpoint)
 	g.POST("/release", a.legacyEndpoint)
@@ -79,17 +83,20 @@ func (a *NodeSyncController) nodes(c *gin.Context) {
 		return
 	}
 	autoInterval, _ := a.syncService.AutoInterval()
+	trafficEnabled, trafficInterval, _ := a.syncService.TrafficSyncConfig()
 	jsonObj(c, gin.H{
-		"version":      info.Version,
-		"panelId":      info.PanelId,
-		"title":        info.Title,
-		"selfAddress":  selfPanelAddress(c),
-		"timezone":     info.Timezone,
-		"zoneName":     info.ZoneName,
-		"serverTime":   info.ServerTime,
-		"autoInterval": autoInterval,
-		"nodes":        nodes,
-		"lineNodes":    lineNodes,
+		"version":            info.Version,
+		"panelId":            info.PanelId,
+		"title":              info.Title,
+		"selfAddress":        selfPanelAddress(c),
+		"timezone":           info.Timezone,
+		"zoneName":           info.ZoneName,
+		"serverTime":         info.ServerTime,
+		"autoInterval":       autoInterval,
+		"trafficSyncEnabled": trafficEnabled,
+		"trafficInterval":    trafficInterval,
+		"nodes":              nodes,
+		"lineNodes":          lineNodes,
 	}, nil)
 }
 
@@ -134,7 +141,8 @@ func (a *NodeSyncController) addNode(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.nodeSync.toasts.added"), common.NewError("不能添加本面板"))
 		return
 	}
-	node, err := a.syncService.AddNode(form.Remark, form.Address, form.Username, form.Password)
+	overwrite := form.Overwrite != nil && *form.Overwrite
+	node, err := a.syncService.AddNode(form.Remark, form.Address, form.Username, form.Password, overwrite)
 	jsonMsgObj(c, I18nWeb(c, "pages.nodeSync.toasts.added"), node, err)
 }
 
@@ -149,7 +157,7 @@ func (a *NodeSyncController) updateNode(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "pages.nodeSync.toasts.updated"), err)
 		return
 	}
-	node, err := a.syncService.UpdateNode(id, form.Remark, form.Address, form.Username, form.Password)
+	node, err := a.syncService.UpdateNode(id, form.Remark, form.Address, form.Username, form.Password, form.Overwrite)
 	jsonMsgObj(c, I18nWeb(c, "pages.nodeSync.toasts.updated"), node, err)
 }
 
@@ -219,6 +227,16 @@ func (a *NodeSyncController) syncAll(c *gin.Context) {
 	jsonMsgObj(c, I18nWeb(c, "pages.nodeSync.toasts.synced"), result, err)
 }
 
+func (a *NodeSyncController) overwriteNode(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodeSync.toasts.overwritten"), err)
+		return
+	}
+	result, err := a.syncService.OverwriteNode(id)
+	jsonMsgObj(c, I18nWeb(c, "pages.nodeSync.toasts.overwritten"), result, err)
+}
+
 type syncAutoForm struct {
 	Interval *int `json:"interval" form:"interval"`
 }
@@ -234,6 +252,35 @@ func (a *NodeSyncController) saveAuto(c *gin.Context) {
 		return
 	}
 	jsonObj(c, gin.H{"interval": *form.Interval}, nil)
+}
+
+type syncTrafficConfigForm struct {
+	Enabled  *bool `json:"enabled" form:"enabled"`
+	Interval *int  `json:"interval" form:"interval"`
+}
+
+func (a *NodeSyncController) saveTrafficConfig(c *gin.Context) {
+	var form syncTrafficConfigForm
+	if err := c.ShouldBind(&form); err != nil || form.Enabled == nil || form.Interval == nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodeSync.toasts.trafficSync"), common.NewError("流量同步配置无效"))
+		return
+	}
+	if err := a.syncService.SetTrafficSyncConfig(*form.Enabled, *form.Interval); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodeSync.toasts.trafficSync"), err)
+		return
+	}
+	jsonObj(c, gin.H{"enabled": *form.Enabled, "interval": *form.Interval}, nil)
+}
+
+func (a *NodeSyncController) receiveTraffic(c *gin.Context) {
+	recordSyncPanelAddress(c)
+	payload := &service.SyncTrafficPayload{}
+	if err := c.ShouldBindJSON(payload); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodeSync.toasts.trafficSync"), err)
+		return
+	}
+	result, err := a.syncService.ReceiveTraffic(payload)
+	jsonObj(c, result, err)
 }
 
 func (a *NodeSyncController) remoteInfo(c *gin.Context) {
@@ -256,6 +303,17 @@ func (a *NodeSyncController) receiveMerge(c *gin.Context) {
 		return
 	}
 	result, err := a.syncService.ReceiveMerge(payload)
+	jsonObj(c, result, err)
+}
+
+func (a *NodeSyncController) receiveOverwrite(c *gin.Context) {
+	recordSyncPanelAddress(c)
+	payload := &service.SyncPayload{}
+	if err := c.ShouldBindJSON(payload); err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.nodeSync.toasts.synced"), err)
+		return
+	}
+	result, err := a.syncService.ReceiveOverwrite(payload)
 	jsonObj(c, result, err)
 }
 

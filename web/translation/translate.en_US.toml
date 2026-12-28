@@ -420,6 +420,23 @@
 "autoEvery30" = "Every 30 minutes"
 "autoEvery60" = "Every 60 minutes"
 "autoEvery1440" = "Every 24 hours"
+"trafficSync" = "Traffic Sync"
+"trafficSyncHint" = "The active node pushes used traffic counters to downstream standby peers on this interval so failover keeps the usage data"
+"trafficSave" = "Save Traffic Sync"
+"trafficSavedToast" = "Traffic sync settings saved"
+"trafficEvery1" = "Every 1 minute"
+"trafficEvery5" = "Every 5 minutes"
+"trafficEvery10" = "Every 10 minutes"
+"trafficEvery30" = "Every 30 minutes"
+"trafficEvery60" = "Every 60 minutes"
+"trafficEvery1440" = "Every 24 hours"
+"overwriteLabel" = "Overwrite peer with this panel"
+"overwriteHint" = "When enabled, the next sync skips merging the peer's old data and replaces its inbounds, outbounds and routing rules with this panel's data, then resets the sync baseline"
+"overwriteNode" = "Overwrite Peer Data"
+"overwriteConfirm" = "This replaces the peer's inbounds, outbounds and routing rules with this panel's current data, clears the peer's old configuration (local traffic counters are kept by email), and resets the sync baseline without merging the peer's data. Continue?"
+"overwriteDone" = "Peer overwritten with this panel and sync baseline reset"
+"overwriteNoChange" = "Peer already matches this panel; sync baseline reset"
+"overwritePending" = "Overwrite pending"
 
 [pages.nodeSync.toasts]
 "added" = "Add peer"
@@ -428,6 +445,8 @@
 "moved" = "Reorder peers"
 "synced" = "Sync"
 "autoSync" = "Auto sync"
+"trafficSync" = "Traffic sync"
+"overwritten" = "Overwrite peer"
 
 [pages.outbounds]
 "finalRules" = "Final Rules"

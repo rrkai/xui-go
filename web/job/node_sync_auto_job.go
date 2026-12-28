@@ -14,4 +14,5 @@ func NewNodeSyncAutoJob() *NodeSyncAutoJob {
 
 func (j *NodeSyncAutoJob) Run() {
 	j.syncService.AutoSyncTick()
+	j.syncService.TrafficSyncTick()
 }

@@ -11,6 +11,7 @@ type SyncNode struct {
 	Sort      int    `json:"sort"`
 	Passive   bool   `json:"passive"`
 	Ready     bool   `json:"ready" form:"ready"`
+	Overwrite bool   `json:"overwrite" gorm:"not null;default:false"`
 	LastSync  int64  `json:"lastSync" form:"lastSync"`
 	CreatedAt int64  `json:"createdAt" form:"createdAt"`
 	BaseData  string `json:"-" gorm:"type:text"`

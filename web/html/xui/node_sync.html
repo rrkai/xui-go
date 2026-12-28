@@ -95,6 +95,12 @@
         font-size: 12px;
         opacity: .6;
     }
+    .node-sync-form-hint {
+        display: block;
+        margin-top: 4px;
+        font-size: 12px;
+        opacity: .65;
+    }
     </style>
 <body>
 <a-layout id="app" v-cloak :class="themeSwitcher.currentTheme">
@@ -140,10 +146,27 @@
                             {{ i18n "pages.nodeSync.autoNeedNodes" }}
                         </span>
                     </div>
+                    <div class="node-sync-auto">
+                        <span class="node-sync-auto-label">{{ i18n "pages.nodeSync.trafficSync" }}</span>
+                        <a-switch v-model="trafficEnabled" size="small" :disabled="savingTraffic"></a-switch>
+                        <a-select v-model="trafficInterval" size="small" style="width: 140px"
+                                  :disabled="savingTraffic || !trafficEnabled">
+                            <a-select-option v-for="opt in trafficOptions" :key="opt.value" :value="opt.value">
+                                [[ opt.label ]]
+                            </a-select-option>
+                        </a-select>
+                        <a-button size="small" type="primary" :loading="savingTraffic" @click="saveTrafficConfig">
+                            {{ i18n "pages.nodeSync.trafficSave" }}
+                        </a-button>
+                        <a-tag :color="trafficEnabled ? 'green' : ''">
+                            [[ trafficEnabled ? autoOnText : autoOffText ]]
+                        </a-tag>
+                        <span class="node-sync-auto-hint">{{ i18n "pages.nodeSync.trafficSyncHint" }}</span>
+                    </div>
                 </a-card>
                 <a-card>
                     <a-table :columns="columns" :data-source="nodes" row-key="id"
-                             :pagination="false" :scroll="{x: 1320}"
+                             :pagination="false" :scroll="{x: 1380}"
                              :locale="{emptyText: '{{ i18n "pages.nodeSync.empty" }}'}">
                         <span slot="order" slot-scope="text, record, index">
                             <a-button-group size="small" class="node-sync-order">
@@ -156,6 +179,8 @@
                         </span>
                         <span slot="remark" slot-scope="text, record">
                             <span>[[ text || '#' + record.id ]]</span>
+                            <a-tag v-if="record.overwrite && !record.passive" color="orange"
+                                   style="margin-left: 6px;">[[ overwritePendingText ]]</a-tag>
                         </span>
                         <span slot="hostname" slot-scope="text">
                             <span v-if="text">[[ text ]]</span>
@@ -206,6 +231,10 @@
                                         <a-icon type="cloud-sync"></a-icon>
                                         {{ i18n "pages.nodeSync.syncNow" }}
                                     </a-menu-item>
+                                    <a-menu-item v-if="!record.passive && record.ready" key="overwrite">
+                                        <a-icon type="warning"></a-icon>
+                                        <span style="color: #e5484d;">{{ i18n "pages.nodeSync.overwriteNode" }}</span>
+                                    </a-menu-item>
                                     <a-menu-item v-if="!record.passive" key="edit">
                                         <a-icon type="edit"></a-icon>
                                         {{ i18n "pages.nodeSync.editNode" }}
@@ -242,6 +271,10 @@
         <a-form-item :label="labels.password">
             <a-input v-model="modal.form.password"
                               :placeholder="modal.isEdit ? labels.passwordKeep : labels.password"></a-input>
+        </a-form-item>
+        <a-form-item>
+            <a-checkbox v-model="modal.form.overwrite">[[ labels.overwrite ]]</a-checkbox>
+            <span class="node-sync-form-hint">[[ labels.overwriteHint ]]</span>
         </a-form-item>
     </a-form>
 </a-modal>
@@ -331,12 +364,29 @@
             autoOffText: '{{ i18n "pages.nodeSync.autoOff" }}',
             autoOnToast: '{{ i18n "pages.nodeSync.autoOnToast" }}',
             autoOffToast: '{{ i18n "pages.nodeSync.autoOffToast" }}',
+            overwriteNodeText: '{{ i18n "pages.nodeSync.overwriteNode" }}',
+            overwriteConfirmText: '{{ i18n "pages.nodeSync.overwriteConfirm" }}',
+            overwriteDoneText: '{{ i18n "pages.nodeSync.overwriteDone" }}',
+            overwriteNoChangeText: '{{ i18n "pages.nodeSync.overwriteNoChange" }}',
+            overwritePendingText: '{{ i18n "pages.nodeSync.overwritePending" }}',
             autoOptions: [
                 { value: 5, label: '{{ i18n "pages.nodeSync.autoEvery5" }}' },
                 { value: 10, label: '{{ i18n "pages.nodeSync.autoEvery10" }}' },
                 { value: 30, label: '{{ i18n "pages.nodeSync.autoEvery30" }}' },
                 { value: 60, label: '{{ i18n "pages.nodeSync.autoEvery60" }}' },
                 { value: 1440, label: '{{ i18n "pages.nodeSync.autoEvery1440" }}' },
+            ],
+            trafficEnabled: true,
+            trafficInterval: 10,
+            savingTraffic: false,
+            trafficSaveToast: '{{ i18n "pages.nodeSync.trafficSavedToast" }}',
+            trafficOptions: [
+                { value: 1, label: '{{ i18n "pages.nodeSync.trafficEvery1" }}' },
+                { value: 5, label: '{{ i18n "pages.nodeSync.trafficEvery5" }}' },
+                { value: 10, label: '{{ i18n "pages.nodeSync.trafficEvery10" }}' },
+                { value: 30, label: '{{ i18n "pages.nodeSync.trafficEvery30" }}' },
+                { value: 60, label: '{{ i18n "pages.nodeSync.trafficEvery60" }}' },
+                { value: 1440, label: '{{ i18n "pages.nodeSync.trafficEvery1440" }}' },
             ],
             okText: '{{ i18n "confirm" }}',
             cancelText: '{{ i18n "cancel" }}',
@@ -347,11 +397,13 @@
                 username: '{{ i18n "pages.nodeSync.username" }}',
                 password: '{{ i18n "pages.nodeSync.password" }}',
                 passwordKeep: '{{ i18n "pages.nodeSync.passwordKeep" }}',
+                overwrite: '{{ i18n "pages.nodeSync.overwriteLabel" }}',
+                overwriteHint: '{{ i18n "pages.nodeSync.overwriteHint" }}',
             },
             columns: [
                 { title: '{{ i18n "pages.nodeSync.order" }}', width: 90, scopedSlots: { customRender: 'order' } },
                 { title: '{{ i18n "pages.nodeSync.nodeType" }}', width: 110, scopedSlots: { customRender: 'nodeType' } },
-                { title: '{{ i18n "pages.nodeSync.remark" }}', dataIndex: 'remark', width: 160, scopedSlots: { customRender: 'remark' } },
+                { title: '{{ i18n "pages.nodeSync.remark" }}', dataIndex: 'remark', width: 220, scopedSlots: { customRender: 'remark' } },
                 { title: '{{ i18n "pages.nodeSync.hostname" }}', dataIndex: 'peerTitle', width: 160, scopedSlots: { customRender: 'hostname' } },
                 { title: '{{ i18n "pages.nodeSync.address" }}', dataIndex: 'address', width: 240, scopedSlots: { customRender: 'address' } },
                 { title: '{{ i18n "pages.nodeSync.status" }}', width: 180, scopedSlots: { customRender: 'status' } },
@@ -365,7 +417,7 @@
                 id: 0,
                 title: '{{ i18n "pages.nodeSync.addTitle" }}',
                 originalPassword: '',
-                form: { remark: '', address: '', username: '', password: '' },
+                form: { remark: '', address: '', username: '', password: '', overwrite: true },
             },
             logModal: { visible: false, loading: false, title: '', logs: [] },
         },
@@ -386,6 +438,8 @@
                         this.nodes = msg.obj.nodes || [];
                         this.autoEnabled = (msg.obj.autoInterval || 0) > 0;
                         this.autoInterval = this.autoEnabled ? msg.obj.autoInterval : 5;
+                        this.trafficEnabled = msg.obj.trafficSyncEnabled !== false;
+                        this.trafficInterval = msg.obj.trafficInterval || 10;
                         this.refreshChecks();
                     }
                 } finally {
@@ -543,6 +597,21 @@
                     this.savingAuto = false;
                 }
             },
+            async saveTrafficConfig() {
+                this.savingTraffic = true;
+                try {
+                    const msg = await HttpUtil.post('/xui/node_sync/traffic-config', {
+                        enabled: this.trafficEnabled,
+                        interval: this.trafficInterval,
+                    });
+                    if (msg.success) {
+                        this.$message.success(this.trafficSaveToast);
+                        await this.getNodes();
+                    }
+                } finally {
+                    this.savingTraffic = false;
+                }
+            },
             async move(record, direction) {
                 const msg = await HttpUtil.post(`/xui/node_sync/move/${record.id}`, { direction });
                 if (msg.success) {
@@ -554,7 +623,7 @@
                 this.modal.id = 0;
                 this.modal.title = '{{ i18n "pages.nodeSync.addTitle" }}';
                 this.modal.originalPassword = '';
-                this.modal.form = { remark: '', address: '', username: '', password: '' };
+                this.modal.form = { remark: '', address: '', username: '', password: '', overwrite: true };
                 this.modal.visible = true;
             },
             openEdit(record) {
@@ -567,6 +636,7 @@
                     address: record.address || '',
                     username: record.username || '',
                     password: '',
+                    overwrite: !!record.overwrite,
                 };
                 this.modal.visible = true;
                 this.loadNodePassword(record.id);
@@ -638,6 +708,9 @@
                     case 'sync':
                         this.confirmSync(record);
                         break;
+                    case 'overwrite':
+                        this.confirmOverwrite(record);
+                        break;
                     case 'edit':
                         this.openEdit(record);
                         break;
@@ -647,16 +720,35 @@
                 }
             },
             confirmSync(record) {
+                const overwrite = !!record.overwrite;
                 this.$confirm({
-                    title: '{{ i18n "pages.nodeSync.syncNow" }}',
-                    content: '{{ i18n "pages.nodeSync.syncConfirm" }}',
-                    okText: '{{ i18n "confirm" }}',
+                    title: overwrite ? this.overwriteNodeText : '{{ i18n "pages.nodeSync.syncNow" }}',
+                    content: overwrite ? this.overwriteConfirmText : '{{ i18n "pages.nodeSync.syncConfirm" }}',
+                    okText: overwrite ? this.overwriteNodeText : '{{ i18n "confirm" }}',
                     cancelText: '{{ i18n "cancel" }}',
+                    okType: overwrite ? 'danger' : 'primary',
                     class: themeSwitcher.currentTheme,
                     onOk: async () => {
                         const msg = await HttpUtil.post(`/xui/node_sync/sync/${record.id}`, {});
                         if (msg.success && msg.obj) {
                             this.showSyncSummary(msg.obj.items || []);
+                        }
+                        await this.getNodes();
+                    },
+                });
+            },
+            confirmOverwrite(record) {
+                this.$confirm({
+                    title: this.overwriteNodeText,
+                    content: this.overwriteConfirmText,
+                    okText: this.overwriteNodeText,
+                    cancelText: '{{ i18n "cancel" }}',
+                    okType: 'danger',
+                    class: themeSwitcher.currentTheme,
+                    onOk: async () => {
+                        const msg = await HttpUtil.post(`/xui/node_sync/overwrite/${record.id}`, {});
+                        if (msg.success && msg.obj) {
+                            this.showSyncSummary([msg.obj]);
                         }
                         await this.getNodes();
                     },
@@ -693,7 +785,7 @@
                     if (item.warnings && item.warnings.length) {
                         warnings.push(...item.warnings);
                     }
-                    if (!item.hotReload) {
+                    if (item.overwrite ? !item.peerHotReload : !item.hotReload) {
                         needRestart = true;
                     }
                 });
@@ -714,12 +806,26 @@
                 }
             },
             summaryText(item) {
+                if (item.overwrite) {
+                    if (!item.changed) {
+                        return this.overwriteNoChangeText;
+                    }
+                    const counts = {
+                        inbounds: item.peerInbounds || {},
+                        outbounds: item.peerOutbounds || {},
+                        routingRules: item.peerRoutingRules || {},
+                    };
+                    return this.overwriteDoneText + '：' + this.countText(counts);
+                }
                 if (!item.changed) {
                     return this.syncNoChangeText;
                 }
+                return this.countText(item);
+            },
+            countText(source) {
                 const parts = [];
                 Object.keys(this.kindLabels).forEach(key => {
-                    const count = item[key] || {};
+                    const count = source[key] || {};
                     const added = count.added || 0;
                     const updated = count.updated || 0;
                     const deleted = count.deleted || 0;
