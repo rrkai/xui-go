@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -201,6 +202,24 @@ func (a *ServerController) remainingTraffic(c *gin.Context) {
 func (a *ServerController) dashboard(c *gin.Context) {
 	widgets, err := a.serverService.GetDashboardWidgets(10)
 	jsonObj(c, widgets, err)
+}
+
+func (a *ServerController) trafficDailies(c *gin.Context) {
+	days := service.TrafficDailiesDefaultDays
+	if raw, ok := c.GetQuery("days"); ok {
+		value, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			jsonObj(c, nil, common.NewErrorf("invalid days parameter: %q is not an integer", raw))
+			return
+		}
+		if value < service.TrafficDailiesMinDays || value > service.TrafficDailiesMaxDays {
+			jsonObj(c, nil, common.NewErrorf("invalid days parameter: must be between %d and %d", service.TrafficDailiesMinDays, service.TrafficDailiesMaxDays))
+			return
+		}
+		days = value
+	}
+	result, err := a.serverService.GetTrafficDailies(days)
+	jsonObj(c, result, err)
 }
 
 func (a *ServerController) inboundSpeeds(c *gin.Context) {

@@ -209,6 +209,7 @@ func (a *APIController) serverApi(api *gin.RouterGroup) {
 	}{
 		{"GET", "/status", a.serverController.status},
 		{"GET", "/dashboard", a.serverController.dashboard},
+		{"GET", "/trafficDailies", a.serverController.trafficDailies},
 		{"GET", "/checkUpdate", a.serverController.checkUpdate},
 		{"GET", "/certStatus", a.serverController.certStatus},
 		{"GET", "/certPortCheck", a.serverController.certPortCheck},

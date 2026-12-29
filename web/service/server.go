@@ -35,6 +35,7 @@ import (
 	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/sensors"
+	"gorm.io/gorm"
 )
 
 type ProcessState string
@@ -965,6 +966,105 @@ func (s *ServerService) GetNewVlessEnc() (any, error) {
 	return map[string]any{
 		"auths": auths,
 	}, nil
+}
+
+const (
+	TrafficDailiesDefaultDays = 90
+	TrafficDailiesMinDays     = 1
+	TrafficDailiesMaxDays     = 100
+)
+
+type TrafficDailyRow struct {
+	InboundId int    `json:"inbound_id"`
+	Day       string `json:"day"`
+	Up        int64  `json:"up"`
+	Down      int64  `json:"down"`
+}
+
+type TrafficDailiesResult struct {
+	Timezone string            `json:"timezone"`
+	From     string            `json:"from"`
+	To       string            `json:"to"`
+	Days     int               `json:"days"`
+	Rows     []TrafficDailyRow `json:"rows"`
+}
+
+// GetTrafficDailies returns aggregated per-inbound daily traffic for the last
+// completed natural days in the panel time zone. It is read-only and uses a
+// single aggregate query.
+func (s *ServerService) GetTrafficDailies(days int) (*TrafficDailiesResult, error) {
+	if days < TrafficDailiesMinDays || days > TrafficDailiesMaxDays {
+		return nil, common.NewErrorf("invalid days parameter: must be between %d and %d", TrafficDailiesMinDays, TrafficDailiesMaxDays)
+	}
+	db := database.GetDB()
+	if db == nil {
+		return nil, common.NewError("database is not initialized")
+	}
+	timezone, location, err := trafficDailiesLocation(db)
+	if err != nil {
+		return nil, err
+	}
+	return getTrafficDailiesAt(db, days, time.Now(), timezone, location)
+}
+
+func getTrafficDailiesAt(db *gorm.DB, days int, now time.Time, timezone string, location *time.Location) (*TrafficDailiesResult, error) {
+	if location == nil {
+		location = time.Local
+	}
+	if location == nil {
+		location = time.UTC
+	}
+	localNow := now.In(location)
+	today := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, location)
+	from := today.AddDate(0, 0, -days).Format("2006-01-02")
+	to := today.AddDate(0, 0, -1).Format("2006-01-02")
+
+	rows := make([]TrafficDailyRow, 0)
+	const query = `SELECT ct.inbound_id AS inbound_id, d.day AS day, SUM(d.up) AS up, SUM(d.down) AS down
+FROM client_traffic_dailies d
+INNER JOIN client_traffics ct ON ct.email = d.email
+WHERE d.day >= ? AND d.day <= ?
+GROUP BY ct.inbound_id, d.day
+ORDER BY ct.inbound_id ASC, d.day ASC`
+	if err := db.Raw(query, from, to).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	return &TrafficDailiesResult{
+		Timezone: timezone,
+		From:     from,
+		To:       to,
+		Days:     days,
+		Rows:     rows,
+	}, nil
+}
+
+func trafficDailiesLocation(db *gorm.DB) (string, *time.Location, error) {
+	setting := &model.Setting{}
+	err := db.Model(&model.Setting{}).Where("key = ?", "timeLocation").First(setting).Error
+	if err != nil && !database.IsNotFound(err) {
+		return "", nil, err
+	}
+	if err == nil {
+		if name := strings.TrimSpace(setting.Value); name != "" {
+			if location, loadErr := time.LoadLocation(name); loadErr == nil {
+				return name, location, nil
+			}
+		}
+	}
+	if time.Local != nil {
+		if name := time.Local.String(); name != "" && name != "Local" {
+			return name, time.Local, nil
+		}
+		if tz := GetHostTimeZone(); tz != "" {
+			if location, loadErr := time.LoadLocation(tz); loadErr == nil {
+				return tz, location, nil
+			}
+		}
+		if name := time.Local.String(); name != "" {
+			return name, time.Local, nil
+		}
+	}
+	return "UTC", time.UTC, nil
 }
 
 type TrafficRankItem struct {

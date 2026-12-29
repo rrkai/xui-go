@@ -397,6 +397,7 @@ curl -sk -b cookie.txt -X POST "$BASE/xui/API/node_sync/push"
 | 方法 | 路径 | 说明 |
 | :---: | --- | --- |
 | `GET` | `"/status"` | 获取服务器状态 |
+| `GET` | `"/trafficDailies"` | 获取按入站汇总的每日流量（`?days=1..100`，默认 90） |
 | `GET` | `"/certStatus"` | 获取面板证书状态 |
 | `GET` | `"/certPortCheck"` | 检测公网 80 端口可用性（`?target=...&force=1`） |
 | `POST` | `"/certIssue"` | 申请或更新面板证书 |
