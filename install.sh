@@ -7,6 +7,7 @@ plain='\033[0m'
 
 cur_dir=$(pwd)
 fresh_install=0
+preserve_old_kernel=0
 
 # check root
 [[ $EUID -ne 0 ]] && echo -e "${red}错误：${plain}请使用 root 用户运行此脚本 \n " && exit 1
@@ -153,6 +154,7 @@ install_x-ui() {
     fi
 
     if [[ -e /usr/local/x-ui/ ]]; then
+        preserve_old_kernel=1
         systemctl stop x-ui
         # keep the panel down long enough for open pages to notice the restart during unattended updates
         if [[ "${XUI_ONLINE_UPDATE}" == "1" || ! -t 0 ]]; then
@@ -169,10 +171,18 @@ install_x-ui() {
 
     # Check the system's architecture and rename the file accordingly
     if [[ $(arch) == "armv7" ]]; then
-        mv bin/xray-linux-$(arch) bin/xray-linux-arm
-        chmod +x bin/xray-linux-arm
+        mv -f bin/xray-linux-$(arch) bin/xray-linux-arm
     fi
-    chmod +x x-ui bin/xray-linux-$(arch)
+    # Upgrades keep the kernel that was already in use; fresh installs keep the
+    # bundled default kernel (Rust).
+    if [[ "${preserve_old_kernel}" == "1" && -d /usr/local/x-ui-backup/bin ]]; then
+        for old_bin in /usr/local/x-ui-backup/bin/xray-linux-*; do
+            if [[ -f "${old_bin}" ]]; then
+                cp -af "${old_bin}" /usr/local/x-ui/bin/
+            fi
+        done
+    fi
+    chmod +x x-ui bin/xray-linux-* 2>/dev/null || true
     cp -f x-ui.service /etc/systemd/system/
     # raw.githubusercontent.com may be unavailable, fall back to the GitHub API
     if ! wget --no-check-certificate -q -O /usr/bin/x-ui https://raw.githubusercontent.com/rrkai/xui-go/main/x-ui.sh || ! head -1 /usr/bin/x-ui | grep -q '^#!/bin/bash'; then

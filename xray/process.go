@@ -1,7 +1,6 @@
 package xray
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,10 +23,6 @@ func GetBinaryName() string {
 
 func GetBinaryPath() string {
 	return config.GetBinFolderPath() + "/" + GetBinaryName()
-}
-
-func GetCustomBackupPath() string {
-	return GetBinaryPath() + ".custom"
 }
 
 func GetConfigPath() string {
@@ -128,17 +124,27 @@ func (p *process) refreshAPIAddr() {
 	p.apiAddr = p.config.API.Listen
 }
 
+func parseBinaryVersionOutput(data []byte) string {
+	line := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return "Unknown"
+	}
+	switch fields[0] {
+	case "Xray-Go", "Xray-Rs":
+		return fields[0] + " " + fields[1]
+	default:
+		return fields[1]
+	}
+}
+
 func ReadBinaryVersion(binaryPath string) string {
 	cmd := exec.Command(binaryPath, "-version")
 	data, err := cmd.Output()
 	if err != nil {
 		return "Unknown"
 	}
-	datas := bytes.Split(data, []byte(" "))
-	if len(datas) <= 1 {
-		return "Unknown"
-	}
-	return string(datas[1])
+	return parseBinaryVersionOutput(data)
 }
 
 func (p *process) refreshVersion() {

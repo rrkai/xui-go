@@ -57,6 +57,7 @@ func (a *ServerController) initRouter(g *gin.RouterGroup) {
 	g.GET("/dashboard", a.dashboard)
 	g.GET("/inboundSpeeds", a.inboundSpeeds)
 	g.GET("/checkUpdate", a.checkUpdate)
+	g.GET("/checkXrayUpdate", a.checkXrayUpdate)
 	g.GET("/panelUpdateStatus", a.panelUpdateStatus)
 	g.POST("/panelUpdate", a.panelUpdate)
 	g.GET("/certStatus", a.certStatus)
@@ -235,6 +236,11 @@ func (a *ServerController) checkUpdate(c *gin.Context) {
 	jsonObj(c, info, err)
 }
 
+func (a *ServerController) checkXrayUpdate(c *gin.Context) {
+	info, err := a.serverService.CheckXrayUpdate()
+	jsonObj(c, info, err)
+}
+
 func (a *ServerController) panelUpdateStatus(c *gin.Context) {
 	jsonObj(c, a.serverService.GetPanelUpdateStatus(), nil)
 }
@@ -283,6 +289,10 @@ func (a *ServerController) getXrayVersion(c *gin.Context) {
 func (a *ServerController) installXray(c *gin.Context) {
 	version := c.Param("version")
 	err := a.serverService.UpdateXray(version)
+	if err == nil {
+		a.markStatusRequested()
+		a.tryRefreshStatus()
+	}
 	jsonMsg(c, I18nWeb(c, "install")+" xray", err)
 }
 

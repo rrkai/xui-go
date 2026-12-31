@@ -1,18 +1,15 @@
 package service
 
 import (
-	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -97,56 +94,6 @@ type Status struct {
 		Ipv4     string `json:"ipv4"`
 		Ipv6     string `json:"ipv6"`
 	} `json:"hostInfo"`
-}
-
-type Release struct {
-	TagName string `json:"tag_name"`
-}
-
-// minXrayVersion is the oldest release offered in the panel.
-const minXrayVersion = "v26.4.25"
-
-var xrayVersionPattern = regexp.MustCompile(`^v[0-9][0-9A-Za-z.\-]*$`)
-
-func versionAtLeast(version, minimum string) bool {
-	a, okA := parseVersion(version)
-	b, okB := parseVersion(minimum)
-	if !okA || !okB {
-		return false
-	}
-	for i := 0; i < len(a) || i < len(b); i++ {
-		var x, y int
-		if i < len(a) {
-			x = a[i]
-		}
-		if i < len(b) {
-			y = b[i]
-		}
-		if x != y {
-			return x > y
-		}
-	}
-	return true
-}
-
-func parseVersion(version string) ([]int, bool) {
-	if !xrayVersionPattern.MatchString(version) {
-		return nil, false
-	}
-	core := strings.TrimPrefix(version, "v")
-	if i := strings.IndexAny(core, "-+"); i >= 0 {
-		core = core[:i]
-	}
-	parts := strings.Split(core, ".")
-	nums := make([]int, 0, len(parts))
-	for _, part := range parts {
-		n, err := strconv.Atoi(part)
-		if err != nil {
-			return nil, false
-		}
-		nums = append(nums, n)
-	}
-	return nums, true
 }
 
 type ServerService struct {
@@ -374,39 +321,6 @@ func (s *ServerService) GetStatus(lastStatus *Status) *Status {
 	return status
 }
 
-func (s *ServerService) GetXrayVersions() ([]string, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Get("https://api.github.com/repos/XTLS/Xray-core/releases")
-	if err != nil {
-		logger.Warning("fetch xray versions failed, using default:", err)
-		return []string{xray.DefaultVersion}, nil
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		logger.Warning("fetch xray versions failed, status:", resp.StatusCode)
-		return []string{xray.DefaultVersion}, nil
-	}
-
-	releases := make([]Release, 0)
-	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
-		logger.Warning("parse xray versions failed, using default:", err)
-		return []string{xray.DefaultVersion}, nil
-	}
-
-	versions := make([]string, 0, len(releases))
-	for _, release := range releases {
-		if versionAtLeast(release.TagName, minXrayVersion) {
-			versions = append(versions, release.TagName)
-		}
-	}
-	for _, version := range versions {
-		if version == xray.DefaultVersion {
-			return versions, nil
-		}
-	}
-	return append([]string{xray.DefaultVersion}, versions...), nil
-}
-
 func (s *ServerService) StopXrayService() (string error) {
 	err := s.xrayService.StopXray()
 	if err != nil {
@@ -427,221 +341,6 @@ func (s *ServerService) RestartXrayService() (string error) {
 	}()
 
 	return nil
-}
-
-func (s *ServerService) downloadXRay(version string) (string, error) {
-	if !xrayVersionPattern.MatchString(version) {
-		return "", common.NewError("invalid xray version: " + version)
-	}
-	osName := runtime.GOOS
-	arch := runtime.GOARCH
-
-	switch osName {
-	case "darwin":
-		osName = "macos"
-	case "windows":
-		osName = "windows"
-	}
-
-	switch arch {
-	case "amd64":
-		arch = "64"
-	case "arm64":
-		arch = "arm64-v8a"
-	case "armv7":
-		arch = "arm32-v7a"
-	case "armv6":
-		arch = "arm32-v6"
-	case "armv5":
-		arch = "arm32-v5"
-	case "386":
-		arch = "32"
-	case "s390x":
-		arch = "s390x"
-	}
-
-	fileName := fmt.Sprintf("Xray-%s-%s.zip", osName, arch)
-	url := fmt.Sprintf("https://github.com/XTLS/Xray-core/releases/download/%s/%s", version, fileName)
-	resp, err := http.Get(url)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", common.NewErrorf("download xray %s failed: HTTP %d", version, resp.StatusCode)
-	}
-
-	os.Remove(fileName)
-	file, err := os.Create(fileName)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-
-	_, err = io.Copy(file, resp.Body)
-	if err != nil {
-		return "", err
-	}
-
-	return fileName, nil
-}
-
-func copyBinaryFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	_ = os.Chmod(tmp, 0755)
-	return os.Rename(tmp, dst)
-}
-
-func (s *ServerService) backupCustomXray() error {
-	binaryPath := xray.GetBinaryPath()
-	version := xray.ReadBinaryVersion(binaryPath)
-	if !xray.IsCustomVersion(version) {
-		return nil
-	}
-	if err := copyBinaryFile(binaryPath, xray.GetCustomBackupPath()); err != nil {
-		return common.NewError("failed to back up custom xray:", err)
-	}
-	logger.Info("backed up custom xray binary:", version)
-	return nil
-}
-
-func (s *ServerService) switchToCustomXray() error {
-	binaryPath := xray.GetBinaryPath()
-	current := xray.ReadBinaryVersion(binaryPath)
-	if xray.IsCustomVersion(current) {
-		logger.Info("xray is already custom version:", current)
-		return nil
-	}
-	backupPath := xray.GetCustomBackupPath()
-	if info, err := os.Stat(backupPath); err != nil || info.Size() == 0 {
-		return common.NewError("custom xray binary backup not found")
-	}
-	if !xray.IsCustomVersion(xray.ReadBinaryVersion(backupPath)) {
-		return common.NewError("custom xray binary backup is invalid")
-	}
-	if err := s.StopXrayService(); err != nil {
-		logger.Warning("failed to stop xray before update:", err)
-	}
-	restarted := false
-	defer func() {
-		if restarted {
-			return
-		}
-		if err := s.xrayService.RestartXray(true); err != nil {
-			logger.Error("failed to restart xray after update error:", err)
-		}
-	}()
-	if err := copyBinaryFile(backupPath, binaryPath); err != nil {
-		return err
-	}
-	err := s.xrayService.RestartXray(true)
-	restarted = true
-	if err != nil {
-		logger.Error("start xray failed:", err)
-	}
-	return err
-}
-
-func (s *ServerService) UpdateXray(version string) error {
-	if xray.IsCustomVersion(version) {
-		return s.switchToCustomXray()
-	}
-	if err := s.backupCustomXray(); err != nil {
-		return err
-	}
-
-	// 1. Stop xray before doing anything
-	if err := s.StopXrayService(); err != nil {
-		logger.Warning("failed to stop xray before update:", err)
-	}
-
-	restarted := false
-	defer func() {
-		if restarted {
-			return
-		}
-		if err := s.xrayService.RestartXray(true); err != nil {
-			logger.Error("failed to restart xray after update error:", err)
-		}
-	}()
-
-	// 2. Download the zip
-	zipFileName, err := s.downloadXRay(version)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(zipFileName)
-
-	zipFile, err := os.Open(zipFileName)
-	if err != nil {
-		return err
-	}
-	defer zipFile.Close()
-
-	stat, err := zipFile.Stat()
-	if err != nil {
-		return err
-	}
-	reader, err := zip.NewReader(zipFile, stat.Size())
-	if err != nil {
-		return err
-	}
-
-	// 3. Helper to extract files
-	copyZipFile := func(zipName string, fileName string) error {
-		zipFile, err := reader.Open(zipName)
-		if err != nil {
-			return err
-		}
-		defer zipFile.Close()
-		os.MkdirAll(filepath.Dir(fileName), 0755)
-		os.Remove(fileName)
-		file, err := os.OpenFile(fileName, os.O_CREATE|os.O_RDWR|os.O_TRUNC, fs.ModePerm)
-		if err != nil {
-			return err
-		}
-		defer file.Close()
-		_, err = io.Copy(file, zipFile)
-		return err
-	}
-
-	// 4. Extract correct binary
-	if runtime.GOOS == "windows" {
-		targetBinary := filepath.Join("bin", "xray-windows-amd64.exe")
-		err = copyZipFile("xray.exe", targetBinary)
-	} else {
-		err = copyZipFile("xray", xray.GetBinaryPath())
-	}
-	if err != nil {
-		return err
-	}
-
-	// 5. Restart xray
-	err = s.xrayService.RestartXray(true)
-	restarted = true
-	if err != nil {
-		logger.Error("start xray failed:", err)
-	}
-
-	return err
 }
 
 func (s *ServerService) GetLogs(count string, level string, syslog string) []string {

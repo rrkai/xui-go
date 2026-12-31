@@ -54,7 +54,7 @@
 
 - 面板内在线更新：显示进度，完成后按版本号自动刷新；失败直接提示退出码，可重试，日志见 `/var/log/x-ui-update.log`
 - 入站 / 出站 / 路由热更新：增删入站、出站（含首个 / 默认出站切换）及替换路由 balancer 通过 Xray API 生效，不重启内核；仅在 API 失败时回退重启
-- 在线切换 Xray 版本：默认自编译内核 `Go26.6.27`（二进制版本 `Go26.6.27-1`，含回移植修复），可切换上游版本（最低 `v26.4.25`）；切到上游前自动备份自编译内核，离线时回退默认版本
+- 内核版本切换与更新检测：全新安装默认 Rust 重构版内核 `Xray-Rs`，升级保留原有内核；版本列表提供最新自研 `Xray-Rs` / `Xray-Go`（来自 `rrkai/Xray-core`）与「原版」上游 `v26.6.27`、`v26.3.27`、最新版；非固定版本自动检测内核更新并提示升级，固定版本不检测
 - 管理脚本 `x-ui` 全菜单汉化，安装 / 更新地址全部指向本仓库
 - SQLite 启动调优：WAL、`synchronous=NORMAL`、`busy_timeout=10s`、`txlock=IMMEDIATE`，`cache_size` 按内存自动
 - 面板证书自动化：全新安装自动申请 IP 证书（Let's Encrypt，约 6 天有效，自动续期），支持 ZeroSSL（域名自动获取 EAB，无需手工申请）
@@ -85,6 +85,7 @@ VERSION=v26.14 && bash <(curl -Ls https://raw.githubusercontent.com/rrkai/xui-go
 ```
 
 - 安装脚本从本仓库的 `releases/latest` 下载 `x-ui-linux-<arch>.tar.gz`。
+- 全新安装默认使用 Rust 重构版内核 `Xray-Rs`；升级已有安装时保留原内核，不会强制切换为 Rust 版。
 - 全新安装会自动生成随机面板端口（50000-59999）、WebBasePath 与用户名/密码，并在安装结束时打印，请妥善保存。WebBasePath 为 9 位混合字符（2 数字 + 3 小写 + 4 大写，排除 0/1、o/O、l/L、i/I 等易混字符）。
 
 ## 手动安装与升级
@@ -406,7 +407,8 @@ curl -sk -b cookie.txt -X POST "$BASE/xui/API/node_sync/push"
 | `GET` | `"/getDb"` | 下载数据库备份 |
 | `GET` | `"/createbackup"` | 让 Telegram 机器人向管理员发送备份 |
 | `GET` | `"/getConfigJson"` | 获取 config.json |
-| `GET` | `"/getXrayVersion"` | 获取可切换的 Xray 版本列表（离线时回退为默认版本） |
+| `GET` | `"/getXrayVersion"` | 获取可切换的 Xray 版本列表：最新 `Xray-Rs` / `Xray-Go`、原版最新版与固定版本 `v26.6.27` / `v26.3.27` |
+| `GET` | `"/checkXrayUpdate"` | 检测当前内核是否有更新（固定原版版本不检测） |
 | `GET` | `"/getNewVlessEnc"` | 生成新的 VLESS 加密参数 |
 | `GET` | `"/getNewX25519Cert"` | 生成新的 X25519 证书 |
 | `GET` | `"/getNewmldsa65"` | 生成新的 mldsa65 密钥 |
@@ -416,7 +418,7 @@ curl -sk -b cookie.txt -X POST "$BASE/xui/API/node_sync/push"
 | `POST` | `"/importDB"` | 导入数据库 |
 | `POST` | `"/stopXrayService"` | 停止 Xray |
 | `POST` | `"/restartXrayService"` | 重启 Xray |
-| `POST` | `"/installXray/:version"` | 安装并切换到指定版本 Xray（`Go26.6.27` 为自编译内核） |
+| `POST` | `"/installXray/:version"` | 下载并切换指定内核（如 `原版v26.6.27`、`Xray-Rs v26.99`、`Xray-Go v26.99`） |
 | `POST` | `"/logs/:count"` | 获取面板 / Xray 日志 |
 
 ## 环境变量

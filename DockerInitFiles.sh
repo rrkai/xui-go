@@ -22,19 +22,18 @@ case $1 in
         ;;
 esac
 mkdir -p build/bin
-CUSTOM_XRAY="xray-go/xray-linux-${FNAME}"
-if [ -f "$CUSTOM_XRAY" ]; then
-    cp "$CUSTOM_XRAY" "build/bin/xray-linux-${FNAME}"
-    chmod +x "build/bin/xray-linux-${FNAME}"
-else
-    cd build/bin
-    wget -q "https://github.com/XTLS/Xray-core/releases/download/v26.6.27/Xray-linux-${ARCH}.zip"
-    unzip "Xray-linux-${ARCH}.zip"
-    rm -f "Xray-linux-${ARCH}.zip" geoip.dat geosite.dat LICENSE README.md
-    mv xray "xray-linux-${FNAME}"
-    cd ../../
+# Fresh installs default to the latest Rust kernel from rrkai/Xray-core.
+XRAY_RS_TAG=$(wget -q -O - "https://api.github.com/repos/rrkai/Xray-core/releases?per_page=30" | grep -o '"tag_name": *"Xray-Rs-v[^"]*"' | head -n 1 | sed 's/.*"\(Xray-Rs-v[^"]*\)".*/\1/')
+if [ -z "$XRAY_RS_TAG" ]; then
+    echo "获取 Rust 内核版本失败，请确认网络可以访问 GitHub" >&2
+    exit 1
 fi
 cd build/bin
+wget -q "https://github.com/rrkai/Xray-core/releases/download/${XRAY_RS_TAG}/Xray-linux-${ARCH}.zip" || exit 1
+unzip -o "Xray-linux-${ARCH}.zip" xray || exit 1
+rm -f "Xray-linux-${ARCH}.zip" geoip.dat geosite.dat LICENSE README.md
+mv -f xray "xray-linux-${FNAME}"
+chmod +x "xray-linux-${FNAME}"
 wget -q "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat"
 wget -q "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
 wget -q -O geoip_IR.dat https://github.com/chocolate4u/Iran-v2ray-rules/releases/latest/download/geoip.dat
