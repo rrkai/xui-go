@@ -79,10 +79,15 @@ func (p *process) IsRunning() bool {
 	if p.cmd == nil || p.cmd.Process == nil {
 		return false
 	}
-	if p.cmd.ProcessState == nil {
+	if p.done == nil {
 		return true
 	}
-	return false
+	select {
+	case <-p.done:
+		return false
+	default:
+		return true
+	}
 }
 
 func (p *process) GetErr() error {
@@ -156,9 +161,12 @@ func (p *process) Start() (err error) {
 		return errors.New("xray is already running")
 	}
 
+	logged := false
 	defer func() {
 		if err != nil {
-			logger.Error("Failure in running xray-core process: ", err)
+			if !logged {
+				logger.Error("Failure in running xray-core process: ", err)
+			}
 			p.exitErr = err
 		}
 	}()
@@ -174,25 +182,42 @@ func (p *process) Start() (err error) {
 	}
 
 	cmd := exec.Command(GetBinaryPath(), "-c", configPath)
-	p.cmd = cmd
-
 	cmd.Stdout = p.logWriter
 	cmd.Stderr = p.logWriter
+	if err = cmd.Start(); err != nil {
+		p.cmd = cmd
+		return err
+	}
+	p.cmd = cmd
 
 	done := make(chan struct{})
+	exitErrCh := make(chan error, 1)
 	p.done = done
 	go func() {
-		err := cmd.Run()
-		if err != nil {
-			logger.Error("Failure in running xray-core: ", err)
-			p.exitErr = err
+		waitErr := cmd.Wait()
+		if waitErr != nil {
+			logger.Error("Failure in running xray-core: ", waitErr)
+			p.exitErr = waitErr
 		}
+		exitErrCh <- waitErr
 		close(done)
 	}()
 
 	p.refreshVersion()
 	p.refreshAPIAddr()
 
+	// Catch immediate startup failures (bad config, occupied API port) so
+	// callers do not report success for a process that already exited.
+	select {
+	case waitErr := <-exitErrCh:
+		if waitErr != nil {
+			logged = true
+			p.exitErr = waitErr
+			return waitErr
+		}
+		return errors.New("xray exited immediately after start")
+	case <-time.After(500 * time.Millisecond):
+	}
 	return nil
 }
 

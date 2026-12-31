@@ -368,6 +368,21 @@ func (s *XrayService) GetOnlineUsers() []xray.OnlineUserInfo {
 func (s *XrayService) RestartXray(isForce bool) error {
 	lock.Lock()
 	defer lock.Unlock()
+	return s.restartXrayLocked(isForce)
+}
+
+func terminateStrayXray() int {
+	killed, err := xray.TerminateStrayProcesses()
+	if err != nil {
+		logger.Warning("failed to terminate stray xray processes:", err)
+	}
+	if killed > 0 {
+		logger.Info("terminated stray xray processes:", killed)
+	}
+	return killed
+}
+
+func (s *XrayService) restartXrayLocked(isForce bool) error {
 	logger.Debug("restart xray, force:", isForce)
 
 	xrayConfig, err := s.GetXrayConfig()
@@ -380,8 +395,11 @@ func (s *XrayService) RestartXray(isForce bool) error {
 			logger.Debug("It does not need to restart xray")
 			return nil
 		}
-		p.Stop()
+		if err := p.Stop(); err != nil {
+			logger.Warning("failed to stop xray before restart:", err)
+		}
 	}
+	terminateStrayXray()
 
 	p = xray.NewProcess(xrayConfig)
 	result = ""
@@ -392,15 +410,30 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	return nil
 }
 
+func (s *XrayService) stopXrayLocked() error {
+	logger.Debug("stop xray")
+	ClearOnlineUsersCache()
+	stopped := false
+	if p != nil && p.IsRunning() {
+		if err := p.Stop(); err != nil {
+			logger.Warning("failed to stop xray:", err)
+		} else {
+			stopped = true
+		}
+	}
+	if terminateStrayXray() > 0 {
+		stopped = true
+	}
+	if stopped {
+		return nil
+	}
+	return errors.New("xray is not running")
+}
+
 func (s *XrayService) StopXray() error {
 	lock.Lock()
 	defer lock.Unlock()
-	logger.Debug("stop xray")
-	ClearOnlineUsersCache()
-	if s.IsXrayRunning() {
-		return p.Stop()
-	}
-	return errors.New("xray is not running")
+	return s.stopXrayLocked()
 }
 
 func (s *XrayService) SetToNeedRestart() {

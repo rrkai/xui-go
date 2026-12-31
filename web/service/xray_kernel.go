@@ -534,7 +534,12 @@ func (s *ServerService) installXrayTarget(target *xrayInstallTarget) error {
 		}
 	}
 
-	if err := s.StopXrayService(); err != nil {
+	// Hold the Xray lifecycle lock across stop, replace and restart so a
+	// concurrent restart cannot spawn a competing process on the API port.
+	lock.Lock()
+	defer lock.Unlock()
+
+	if err := s.xrayService.stopXrayLocked(); err != nil {
 		logger.Warning("failed to stop xray before update:", err)
 	}
 	restarted := false
@@ -545,7 +550,7 @@ func (s *ServerService) installXrayTarget(target *xrayInstallTarget) error {
 		if restarted {
 			return
 		}
-		if err := s.xrayService.RestartXray(true); err != nil {
+		if err := s.xrayService.restartXrayLocked(true); err != nil {
 			logger.Error("failed to restart xray after update error:", err)
 		}
 	}()
@@ -559,13 +564,13 @@ func (s *ServerService) installXrayTarget(target *xrayInstallTarget) error {
 	if err := copyBinaryFile(newBinaryPath, binaryPath); err != nil {
 		return err
 	}
-	if err := s.xrayService.RestartXray(true); err != nil {
+	if err := s.xrayService.restartXrayLocked(true); err != nil {
 		logger.Error("start xray failed:", err)
 		restarted = true
 		if hadCurrent {
 			if restoreErr := copyBinaryFile(backupPath, binaryPath); restoreErr != nil {
 				logger.Error("failed to restore previous xray binary:", restoreErr)
-			} else if startErr := s.xrayService.RestartXray(true); startErr != nil {
+			} else if startErr := s.xrayService.restartXrayLocked(true); startErr != nil {
 				logger.Error("failed to restart previous xray binary:", startErr)
 			}
 		}
