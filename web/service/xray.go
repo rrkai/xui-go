@@ -3,7 +3,9 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +30,12 @@ var (
 
 	statsAPIAddr string
 	statsAPI     *xray.XrayAPI
+
+	// xrayAPIPaused blocks stats/online polling from reconnecting while the
+	// kernel is being stopped or replaced. Persistent gRPC connections keep
+	// old Xray from exiting promptly and leave 127.0.0.1 API sockets bound,
+	// which makes the Rust kernel fail with "address already in use".
+	xrayAPIPaused atomic.Bool
 )
 
 type XrayService struct {
@@ -257,6 +265,7 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 		}
 		xrayConfig.InboundConfigs = append(xrayConfig.InboundConfigs, *inboundConfig)
 	}
+	stripDuplicateAPIInbound(xrayConfig)
 
 	xrayConfig.OutboundConfigs = []xray.OutboundConfig{}
 
@@ -275,6 +284,43 @@ func (s *XrayService) GetXrayConfig() (*xray.Config, error) {
 	xrayConfig.RouterConfig = mergedRouting
 
 	return xrayConfig, nil
+}
+
+// stripDuplicateAPIInbound removes the legacy api inbound that listens on the
+// same address as api.listen. Go/upstream kernels tolerate this duplicate via
+// reuseport, but the Rust kernel fails to start with "address already in use".
+func stripDuplicateAPIInbound(xrayConfig *xray.Config) {
+	if xrayConfig == nil {
+		return
+	}
+	listen := strings.TrimSpace(xrayConfig.API.Listen)
+	tag := strings.TrimSpace(xrayConfig.API.Tag)
+	if listen == "" || tag == "" {
+		return
+	}
+	_, portStr, err := net.SplitHostPort(listen)
+	if err != nil {
+		return
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return
+	}
+	inbounds := xrayConfig.InboundConfigs
+	kept := inbounds[:0]
+	removed := 0
+	for _, inbound := range inbounds {
+		if inbound.Port == port && strings.TrimSpace(inbound.Tag) == tag {
+			removed++
+			continue
+		}
+		kept = append(kept, inbound)
+	}
+	if removed == 0 {
+		return
+	}
+	xrayConfig.InboundConfigs = kept
+	logger.Info("skip duplicate api inbound on ", listen)
 }
 
 func (s *XrayService) mergeRoutingRules(routerConfig json_util.RawMessage) (json_util.RawMessage, error) {
@@ -297,6 +343,9 @@ func (s *XrayService) mergeRoutingRules(routerConfig json_util.RawMessage) (json
 // sharedStatsAPI keeps one gRPC connection for stats polling. Callers must
 // hold xrayStatsMu.
 func sharedStatsAPI(addr string) (*xray.XrayAPI, error) {
+	if xrayAPIPaused.Load() {
+		return nil, errors.New("xray is restarting")
+	}
 	if statsAPI == nil || statsAPIAddr != addr {
 		if statsAPI != nil {
 			statsAPI.Close()
@@ -339,6 +388,10 @@ func (s *XrayService) RefreshOnlineUsersCache() error {
 	}
 	onlineAPIMu.Lock()
 	defer onlineAPIMu.Unlock()
+	if xrayAPIPaused.Load() {
+		ClearOnlineUsersCache()
+		return nil
+	}
 	addr := p.GetAPIAddr()
 	if onlineAPI == nil || onlineAPIAddr != addr {
 		if onlineAPI != nil {
@@ -371,6 +424,26 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	return s.restartXrayLocked(isForce)
 }
 
+func closeXrayAPIClients() {
+	onlineAPIMu.Lock()
+	if onlineAPI != nil {
+		onlineAPI.Close()
+		onlineAPI = nil
+		onlineAPIAddr = ""
+	}
+	onlineAPIMu.Unlock()
+
+	xrayStatsMu.Lock()
+	if statsAPI != nil {
+		statsAPI.Close()
+		statsAPI = nil
+		statsAPIAddr = ""
+	}
+	inboundSpeedBaseline = map[string]inboundCounter{}
+	inboundSpeedBaselineAt = time.Time{}
+	xrayStatsMu.Unlock()
+}
+
 func terminateStrayXray() int {
 	killed, err := xray.TerminateStrayProcesses()
 	if err != nil {
@@ -382,6 +455,19 @@ func terminateStrayXray() int {
 	return killed
 }
 
+func isAddressInUseStartError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "address already in use") {
+		return true
+	}
+	if p != nil {
+		return strings.Contains(strings.ToLower(p.GetResult()), "address already in use")
+	}
+	return false
+}
+
 func (s *XrayService) restartXrayLocked(isForce bool) error {
 	logger.Debug("restart xray, force:", isForce)
 
@@ -390,20 +476,40 @@ func (s *XrayService) restartXrayLocked(isForce bool) error {
 		return err
 	}
 
+	if p != nil && p.IsRunning() && !isForce && p.GetConfig().Equals(xrayConfig) {
+		logger.Debug("It does not need to restart xray")
+		return nil
+	}
+
+	xrayAPIPaused.Store(true)
+	defer xrayAPIPaused.Store(false)
+	closeXrayAPIClients()
+
 	if p != nil && p.IsRunning() {
-		if !isForce && p.GetConfig().Equals(xrayConfig) {
-			logger.Debug("It does not need to restart xray")
-			return nil
-		}
 		if err := p.Stop(); err != nil {
 			logger.Warning("failed to stop xray before restart:", err)
 		}
 	}
+	closeXrayAPIClients()
 	terminateStrayXray()
 
 	p = xray.NewProcess(xrayConfig)
 	result = ""
 	err = p.Start()
+	if isAddressInUseStartError(err) {
+		// The Rust kernel cannot bind while a socket from the old kernel's API
+		// port is still lingering; give the kernel a moment to release it.
+		for _, delay := range []time.Duration{100 * time.Millisecond, 300 * time.Millisecond, time.Second} {
+			closeXrayAPIClients()
+			time.Sleep(delay)
+			p = xray.NewProcess(xrayConfig)
+			result = ""
+			err = p.Start()
+			if err == nil || !isAddressInUseStartError(err) {
+				break
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -413,6 +519,10 @@ func (s *XrayService) restartXrayLocked(isForce bool) error {
 func (s *XrayService) stopXrayLocked() error {
 	logger.Debug("stop xray")
 	ClearOnlineUsersCache()
+	xrayAPIPaused.Store(true)
+	defer xrayAPIPaused.Store(false)
+	closeXrayAPIClients()
+
 	stopped := false
 	if p != nil && p.IsRunning() {
 		if err := p.Stop(); err != nil {
@@ -421,6 +531,7 @@ func (s *XrayService) stopXrayLocked() error {
 			stopped = true
 		}
 	}
+	closeXrayAPIClients()
 	if terminateStrayXray() > 0 {
 		stopped = true
 	}
