@@ -1877,8 +1877,10 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 				cloned.Tag = fmt.Sprintf("inbound-%v:%v", cloned.Listen, cloned.Port)
 			}
 		}
-		// Traffic counters belong to the local panel; never take the peer's.
+		// Preserve the local row ID by tag; the peer's ID is local to the peer.
+		// Traffic counters also belong to the local panel; never take the peer's.
 		if old, ok := oldInboundByTag[cloned.Tag]; ok {
+			cloned.Id = old.Id
 			cloned.Up = old.Up
 			cloned.Down = old.Down
 		}
@@ -1896,6 +1898,9 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 		}
 		cloned := *outbound
 		cloned.Id = 0
+		if old, ok := oldOutboundByTag[cloned.Tag]; ok {
+			cloned.Id = old.Id
+		}
 		cloned.Sort = i
 		newOutbounds = append(newOutbounds, &cloned)
 	}
@@ -1931,8 +1936,6 @@ func (s *NodeSyncService) applyDataSet(data *SyncDataSet, userId int) (*SyncAppl
 				isNew := traffic == nil
 				if isNew {
 					traffic = &xray.ClientTraffic{}
-				} else {
-					traffic.Id = 0
 				}
 				enable := client.Enable
 				if !isNew && !traffic.Enable && enable && limitsStillBlock(traffic, client, now) {
